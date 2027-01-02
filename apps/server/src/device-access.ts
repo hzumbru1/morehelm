@@ -67,11 +67,12 @@ export interface DeviceAccessRow {
   config_json: string | null
   requestable?: number
   sandbox_mode?: DeviceSandboxMode | null
+  sandbox_workspace_root?: string | null
   created_at: string
 }
 
 /** Column list matching {@link DeviceAccessRow}, in select order. */
-export const DEVICE_ACCESS_SELECT = `id, org_id, owner_user_id, disconnected_at, name, kind, status, capabilities_json, config_json, requestable, sandbox_mode, created_at`
+export const DEVICE_ACCESS_SELECT = `id, org_id, owner_user_id, disconnected_at, name, kind, status, capabilities_json, config_json, requestable, sandbox_mode, sandbox_workspace_root, created_at`
 
 /** The refusal every device-traffic path returns for a severed device. */
 export function deviceDisconnectedError(): HttpError {

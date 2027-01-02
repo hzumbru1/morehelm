@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react'
-import type { CSSProperties, FormEvent, ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ChangeEvent, CSSProperties, FormEvent, ReactNode } from 'react'
 import type { Device } from '@morehelm/shared'
 import { ApiError, errorMessage, listDeviceFiles, readDeviceFile, settleWithin } from '../api.js'
 import type { DeviceFileContent, DeviceFileEntry } from '../api.js'
 import { FileView } from './FileView.js'
 import { fileNameFromPath, isBinaryFilePreviewError } from '../device-file-download.js'
+import { filterDeviceEntries, uploadDeviceFile } from '../device-file-ops.js'
 import { DeviceFileDownload } from './DeviceFileDownload.js'
-import { Banner, EmptyState, ResizeHandle, Tag, useResizablePane } from '../ui/index.js'
+import { FilesActionDialogs, type FileDialogState } from './FilesActionDialogs.js'
+import { Banner, Button, EmptyState, Icon, Input, ResizeHandle, Tag, useResizablePane } from '../ui/index.js'
 
 /** How long the pane waits for a listing before offering a retry. */
 const LISTING_TIMEOUT_MS = 30_000
@@ -22,13 +24,14 @@ interface FilesPanelProps {
  * Files browser for an `open-terminal` device.
  *
  * Lists the selected directory via `GET /api/devices/:id/files?path=` and shows
- * a text file via `GET /api/devices/:id/files/content?path=`. Errors from the
- * server (unknown/foreign device, not open-terminal, upstream failure, too
- * large) are surfaced in the pane instead of breaking it.
+ * a text file via `GET /api/devices/:id/files/content?path=`. Supports quick
+ * filename filtering plus bounded upload, folder creation, rename, and delete.
  */
 export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
   const [currentPath, setCurrentPath] = useState('/')
+  const [resolvedPath, setResolvedPath] = useState('/')
   const [pathInput, setPathInput] = useState('/')
+  const [filterQuery, setFilterQuery] = useState('')
   const [entries, setEntries] = useState<DeviceFileEntry[]>([])
   const [listingLoading, setListingLoading] = useState(false)
   const [listingError, setListingError] = useState('')
@@ -39,6 +42,12 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
   const [fileLoading, setFileLoading] = useState(false)
   const [fileError, setFileError] = useState('')
   const [fileReloadKey, setFileReloadKey] = useState(0)
+
+  const [uploading, setUploading] = useState(false)
+  const [opError, setOpError] = useState('')
+  const [dialog, setDialog] = useState<FileDialogState>(null)
+  const uploadInputRef = useRef<HTMLInputElement | null>(null)
+
   const listPane = useResizablePane({
     storageKey: 'morehelm-pane-files',
     defaultWidth: 260,
@@ -48,12 +57,22 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
     maxViewportRatio: 0.55,
   })
 
+  const readOnly = device.sandbox?.mode === 'read-only' || device.accessLevel === 'read'
+  const filteredEntries = useMemo(
+    () => filterDeviceEntries(entries, filterQuery),
+    [entries, filterQuery],
+  )
+
   // Start at the root whenever the pane is pointed at a different device.
   useEffect(() => {
     setCurrentPath('/')
+    setResolvedPath('/')
     setPathInput('/')
+    setFilterQuery('')
     setEntries([])
     setListingError('')
+    setOpError('')
+    setDialog(null)
     setSelectedPath(null)
     setFile(null)
     setFileError('')
@@ -64,11 +83,6 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
     let cancelled = false
     setListingLoading(true)
     setListingError('')
-    // Omit `path` at the root: the server defaults the listing to the remote home.
-    // The deadline matters because Refresh is disabled while a load is in
-    // flight: a fetch that never settles (a suspended page, a wedged
-    // connection) would otherwise leave the pane stuck on the loading state
-    // forever with no way to retry.
     settleWithin(
       listDeviceFiles(device.id, currentPath === '/' ? undefined : currentPath),
       LISTING_TIMEOUT_MS,
@@ -77,8 +91,7 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
       .then((listing) => {
         if (cancelled) return
         setEntries(sortEntries(listing.entries))
-        // Trust the server's canonical path for the input, but keep the listing
-        // keyed on `currentPath` so a normalized reply cannot cause a fetch loop.
+        setResolvedPath(listing.path)
         setPathInput(listing.path)
       })
       .catch((err: unknown) => {
@@ -124,6 +137,8 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
     const normalized = normalizePath(path)
     setCurrentPath(normalized)
     setPathInput(normalized)
+    setFilterQuery('')
+    setOpError('')
     setSelectedPath(null)
     setFile(null)
     setFileError('')
@@ -135,6 +150,7 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
   }
 
   function handleRefresh() {
+    setOpError('')
     setReloadKey((key) => key + 1)
     if (selectedPath) setFileReloadKey((key) => key + 1)
   }
@@ -149,7 +165,47 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
     setFileError('')
   }
 
+  async function handleFileUploadChange(event: ChangeEvent<HTMLInputElement>) {
+    const chosen = event.target.files?.[0]
+    event.target.value = ''
+    if (!chosen) return
+    setUploading(true)
+    setOpError('')
+    try {
+      const uploaded = await uploadDeviceFile(device.id, resolvedPath || currentPath, chosen)
+      setReloadKey((key) => key + 1)
+      setSelectedPath(uploaded.path)
+      setFileReloadKey((key) => key + 1)
+    } catch (err: unknown) {
+      setOpError(filesErrorMessage(err))
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  function handleRenamed(fromPath: string, toPath: string) {
+    if (selectedPath === fromPath) {
+      setSelectedPath(toPath)
+      setFileReloadKey((key) => key + 1)
+    }
+    setReloadKey((key) => key + 1)
+  }
+
+  function handleDeleted(deletedPath: string) {
+    if (
+      selectedPath &&
+      (selectedPath === deletedPath || selectedPath.startsWith(`${deletedPath.replace(/\/+$/, '')}/`))
+    ) {
+      setSelectedPath(null)
+      setFile(null)
+      setFileError('')
+    }
+    setReloadKey((key) => key + 1)
+  }
+
   const atRoot = currentPath === '/'
+  const activeDirectory = resolvedPath || currentPath
+  const writeDisabledReason = readOnly ? 'Changes are disabled on read-only sandboxed devices' : undefined
 
   return (
     <div className="drawer files-drawer">
@@ -158,27 +214,27 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
         <strong>Files</strong>
         <span className="muted small">{device.name}</span>
         <span className="spacer" />
-        <button type="button" className="ghost" onClick={handleRefresh} disabled={listingLoading}>
+        <Button variant="ghost" size="sm" onClick={handleRefresh} disabled={listingLoading}>
           Refresh
-        </button>
-        <button type="button" className="ghost" onClick={onClose}>
+        </Button>
+        <Button variant="ghost" size="sm" onClick={onClose}>
           Close
-        </button>
+        </Button>
       </div>
 
       <div className="files-toolbar">
-        <button
-          type="button"
-          className="ghost"
+        <Button
+          variant="ghost"
+          size="sm"
           aria-label="Parent directory"
           title="Parent directory"
           disabled={atRoot}
           onClick={() => navigate(parentPath(currentPath))}
         >
           ↑
-        </button>
+        </Button>
         <form className="path-form" onSubmit={handlePathSubmit}>
-          <input
+          <Input
             aria-label="Directory path"
             className="path-input"
             value={pathInput}
@@ -187,17 +243,79 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
             placeholder="/"
             onChange={(event) => setPathInput(event.target.value)}
           />
-          <button type="submit" className="ghost" disabled={listingLoading}>
+          <Button type="submit" variant="ghost" size="sm" disabled={listingLoading}>
             Go
-          </button>
+          </Button>
         </form>
+        <div className="files-toolbar-actions">
+          <input
+            ref={uploadInputRef}
+            type="file"
+            className="sr-only"
+            aria-label="Choose file to upload"
+            onChange={handleFileUploadChange}
+            disabled={readOnly || uploading}
+          />
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={readOnly || uploading || listingLoading}
+            title={writeDisabledReason ?? 'Upload a file into this directory'}
+            onClick={() => uploadInputRef.current?.click()}
+          >
+            <Icon name="upload" size={14} />
+            {uploading ? 'Uploading…' : 'Upload'}
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={readOnly || listingLoading}
+            title={writeDisabledReason ?? 'Create a new folder in this directory'}
+            onClick={() => {
+              setOpError('')
+              setDialog({ kind: 'mkdir' })
+            }}
+          >
+            <Icon name="folder" size={14} />
+            New folder
+          </Button>
+        </div>
       </div>
+
+      {opError ? (
+        <div className="files-op-banner">
+          <Banner tone="danger">{opError}</Banner>
+        </div>
+      ) : null}
 
       <div
         className="files-body"
         style={{ '--files-list-width': `${listPane.width}px` } as CSSProperties}
       >
         <div className="file-list" role="listbox" aria-label="Files">
+          <div className="files-filter-bar">
+            <Input
+              aria-label="Filter files"
+              className="files-filter-input"
+              value={filterQuery}
+              placeholder="Filter by name…"
+              spellCheck={false}
+              autoComplete="off"
+              onChange={(event) => setFilterQuery(event.target.value)}
+            />
+            {filterQuery ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
+                aria-label="Clear filter"
+                title="Clear filter"
+                onClick={() => setFilterQuery('')}
+              >
+                <Icon name="x" size={14} />
+              </Button>
+            ) : null}
+          </div>
           {listingError ? <Banner tone="danger">{listingError}</Banner> : null}
           {!listingError && listingLoading && entries.length === 0 ? (
             <p className="empty-hint">Loading…</p>
@@ -205,32 +323,77 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
           {!listingError && !listingLoading && entries.length === 0 ? (
             <EmptyState title="Empty directory" className="compact-empty" />
           ) : null}
-          {entries.map((entry) => {
+          {!listingError && !listingLoading && entries.length > 0 && filteredEntries.length === 0 ? (
+            <EmptyState
+              title="No matching items"
+              description={`No items match "${filterQuery.trim()}".`}
+              action={
+                <Button variant="ghost" size="sm" onClick={() => setFilterQuery('')}>
+                  Clear filter
+                </Button>
+              }
+              className="compact-empty"
+            />
+          ) : null}
+          {filteredEntries.map((entry) => {
+            const isSelected = entry.path === selectedPath
             const entryClass = [
               'file-entry',
               entry.type === 'directory' ? 'directory' : 'file',
-              entry.path === selectedPath ? 'selected' : '',
+              isSelected ? 'selected' : '',
             ]
               .filter(Boolean)
               .join(' ')
+            const rowClass = ['file-entry-row', isSelected ? 'selected' : ''].filter(Boolean).join(' ')
             return (
-              <button
-                key={entry.path}
-                type="button"
-                role="option"
-                aria-selected={entry.path === selectedPath}
-                className={entryClass}
-                title={entry.path}
-                onClick={() => handleEntry(entry)}
-              >
-                <span className="file-icon" aria-hidden="true">
-                  {entry.type === 'directory' ? '▸' : '·'}
-                </span>
-                <span className="file-name">{entry.name}</span>
-                <span className="file-size">
-                  {entry.type === 'directory' ? 'dir' : entry.size !== undefined ? formatSize(entry.size) : ''}
-                </span>
-              </button>
+              <div key={entry.path} className={rowClass}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  className={entryClass}
+                  title={entry.path}
+                  onClick={() => handleEntry(entry)}
+                >
+                  <span className="file-icon" aria-hidden="true">
+                    {entry.type === 'directory' ? '▸' : '·'}
+                  </span>
+                  <span className="file-name">{entry.name}</span>
+                  <span className="file-size">
+                    {entry.type === 'directory' ? 'dir' : entry.size !== undefined ? formatSize(entry.size) : ''}
+                  </span>
+                </button>
+                {!readOnly ? (
+                  <div className="file-entry-actions">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      iconOnly
+                      aria-label={`Rename ${entry.name}`}
+                      title={`Rename ${entry.name}`}
+                      onClick={() => {
+                        setOpError('')
+                        setDialog({ kind: 'rename', entry })
+                      }}
+                    >
+                      <Icon name="edit" size={14} />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      iconOnly
+                      aria-label={`Delete ${entry.name}`}
+                      title={`Delete ${entry.name}`}
+                      onClick={() => {
+                        setOpError('')
+                        setDialog({ kind: 'delete', entry })
+                      }}
+                    >
+                      <Icon name="trash" size={14} />
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
             )
           })}
         </div>
@@ -267,7 +430,13 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
               ) : null}
               {!fileError && fileLoading ? <p className="empty-hint">Loading…</p> : null}
               {!fileError && !fileLoading && file ? (
-                <FileView key={file.path} deviceId={device.id} file={file} onSaved={setFile} onReload={() => setFileReloadKey((key) => key + 1)} />
+                <FileView
+                  key={file.path}
+                  deviceId={device.id}
+                  file={file}
+                  onSaved={setFile}
+                  onReload={() => setFileReloadKey((key) => key + 1)}
+                />
               ) : null}
             </>
           ) : (
@@ -279,6 +448,16 @@ export function FilesPanel({ device, tabs, onClose }: FilesPanelProps) {
           )}
         </div>
       </div>
+
+      <FilesActionDialogs
+        deviceId={device.id}
+        currentDirectory={activeDirectory}
+        dialog={dialog}
+        onClose={() => setDialog(null)}
+        onCreatedFolder={() => setReloadKey((key) => key + 1)}
+        onRenamed={handleRenamed}
+        onDeleted={handleDeleted}
+      />
     </div>
   )
 }
