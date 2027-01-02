@@ -21,6 +21,7 @@ mod local_setup;
 mod macos_permissions;
 mod menu;
 mod native_desktop;
+mod native_desktop_bridge;
 mod notify;
 mod quick_entry;
 mod sandbox;
@@ -262,6 +263,7 @@ fn main() {
             config::init_global_shortcuts(&handle);
             tray::build_tray_with_linux_recovery(&handle)?;
             local_agent::spawn_local_agent_status_poller(handle.clone());
+            native_desktop_bridge::start_in_background();
             menu::refresh_menu_bar(&handle);
 
             // Handle any cold-start .mcpb file paths or morehelm:// URLs.
@@ -302,6 +304,9 @@ fn main() {
                 request_quit_with_active_run_guard(handle);
                 return;
             }
+        }
+        if let RunEvent::Exit = &event {
+            native_desktop_bridge::shutdown();
         }
         notify::handle_run_event(handle, &event);
         deep_link::handle_run_event(handle, &event);
