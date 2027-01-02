@@ -39,6 +39,7 @@ const KNOWN_APP_STATEFUL_FACTORIES = new Set<string>([
   'createNodeTunnelManager',
   'createRemoteAccessManager',
   'createRunRegistry',
+  'createScheduledTaskRetryManager',
   'createSharedModelProxyRegistry',
   'createWorktreeSetupStore',
 ])
@@ -233,6 +234,19 @@ export function auditLifecycleContracts(input: LifecycleAuditInput): string[] {
   if (!appCloseText.includes('nodeTunnels.disposeAll')) {
     violations.push('onClose in app.ts must dispose nodeTunnels via nodeTunnels.disposeAll()')
   }
+  const stopScheduledTaskRetriesBody = extractAssignedCallbackBodies(
+    'app.ts',
+    input.appSource,
+    'stopScheduledTaskRetries',
+  ).join('\n')
+  if (
+    !appCloseText.includes('stopScheduledTaskRetries') ||
+    !stopScheduledTaskRetriesBody.includes('scheduledTaskRetries.stop')
+  ) {
+    violations.push(
+      'onClose in app.ts must stop scheduledTaskRetries via stopScheduledTaskRetries -> scheduledTaskRetries.stop()',
+    )
+  }
 
   const ephemeralCloseText = extractOnCloseHookBodies('routes/ephemeral.ts', input.ephemeralRouteSource).join('\n')
   if (!ephemeralCloseText.includes('disposeSession')) {
@@ -295,6 +309,9 @@ export function auditLifecycleContracts(input: LifecycleAuditInput): string[] {
     if (countMatching(/\bruns\.cancelAll$/) < 1) {
       violations.push('beforeRestore in app.ts must cancel live runs via runs.cancelAll()')
     }
+    if (countMatching(/\bscheduledTaskRetries\.clearAll$/) < 2) {
+      violations.push('beforeRestore in app.ts must clear scheduledTaskRetries in both drain passes')
+    }
   }
 
   // 4. Member offboarding (app.ts memberOffboarding + member-cleanup.ts offboardLiveMemberWork).
@@ -320,6 +337,11 @@ export function auditLifecycleContracts(input: LifecycleAuditInput): string[] {
     }
     if (!memberOffboardingInit.includes('acpSessionPool')) {
       violations.push('app.ts memberOffboarding must pass acpSessionPool for per-user disposal')
+    }
+    if (!memberOffboardingInit.includes('scheduledTaskRetries.cancelForUser')) {
+      violations.push(
+        'app.ts memberOffboarding must wire cancelScheduledTaskRetriesForUser -> scheduledTaskRetries.cancelForUser',
+      )
     }
   }
 
@@ -354,6 +376,9 @@ export function auditLifecycleContracts(input: LifecycleAuditInput): string[] {
     }
     if (!offboardBody.includes('cancelForUser')) {
       violations.push('offboardLiveMemberWork() must call deps.runs.cancelForUser')
+    }
+    if (!offboardBody.includes('cancelScheduledTaskRetriesForUser')) {
+      violations.push('offboardLiveMemberWork() must call deps.cancelScheduledTaskRetriesForUser')
     }
   }
 

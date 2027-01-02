@@ -50,6 +50,7 @@ import {
   reconcileScheduledTaskRuns,
   rowToScheduledTask,
   rowToScheduledTaskRun,
+  type ScheduledTaskRetryManager,
   type ScheduledTaskRow,
   type ScheduledTaskRunRow,
 } from '../scheduled-tasks.js'
@@ -60,6 +61,8 @@ export interface ScheduledTaskRouteDeps {
   startRun(input: StartConversationRunInput): Promise<unknown>
   /** The hub's live run registry (overlap guard + history reconciliation). */
   runs: RunRegistry
+  /** Optional bounded retry manager so deletes/disables cancel pending retries. */
+  retries?: ScheduledTaskRetryManager
 }
 
 interface JoinedTaskRow extends ScheduledTaskRow {
@@ -224,6 +227,9 @@ export function registerScheduledTaskRoutes(
           session.user.id,
         ],
       )
+      if (!input.enabled) {
+        deps.retries?.cancelForTask(existing.id)
+      }
       await writeAudit(db, {
         orgId: session.org.id,
         actorUserId: session.user.id,
@@ -243,6 +249,7 @@ export function registerScheduledTaskRoutes(
     try {
       const session = await requireSession(db, request)
       const existing = await requireTask(db, session.org.id, session.user.id, taskIdParam(request))
+      deps.retries?.cancelForTask(existing.id)
       await db.run('DELETE FROM scheduled_task_runs WHERE task_id = $1', [existing.id])
       await db.run('DELETE FROM task_webhooks WHERE task_id = $1', [existing.id])
       await db.run('DELETE FROM webhook_deliveries WHERE task_id = $1', [existing.id])
@@ -273,6 +280,9 @@ export function registerScheduledTaskRoutes(
       // Run now fires through the scheduler's own path, enabled or not —
       // it is the owner asking, in person. The overlap guard still applies.
       const result = await fireScheduledTask(db, deps, task, 'manual')
+      if (result.run.status !== 'skipped' && !result.transientError) {
+        deps.retries?.cancelForTask(task.id)
+      }
       return reply.send(result.run)
     } catch (err) {
       return sendError(reply, err)

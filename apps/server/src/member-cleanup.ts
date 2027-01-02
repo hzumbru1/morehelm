@@ -543,6 +543,8 @@ export interface MemberOffboardingDeps {
   evictHostedMcpForUser?: (orgId: string, userId: string) => number | void
   /** Disconnects live outbound reverse-tunnel nodes owned by an offboarded (not held) member. */
   disconnectNodeTunnelsForUser?: (orgId: string, userId: string) => number | void
+  /** Cancels pending scheduled-task retry timers owned by the offboarded/held member. */
+  cancelScheduledTaskRetriesForUser?: (orgId: string, userId: string) => number | void
   /** Bound on waiting for cancelled runs' device teardown (tests shorten it). */
   cancelGraceMs?: number
   /** Best-effort browser tab closer used post-commit when removing a member. */
@@ -597,6 +599,7 @@ export async function offboardLiveMemberWork(
   revokeSharedModelGrantsForUser(orgId, userId)
   deps.clearUserAllowlists?.(orgId, userId)
   deps.evictHostedMcpForUser?.(orgId, userId)
+  deps.cancelScheduledTaskRetriesForUser?.(orgId, userId)
   revokeBrowserBridgeForUser(orgId, userId)
   revokeCadMcpGrantsForUser(orgId, userId)
   const stopWork = Promise.all([

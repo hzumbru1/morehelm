@@ -583,6 +583,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'scheduled-tasks.ts', functionName: 'completeHistoryRow', table: 'scheduled_task_runs', fingerprint: '8d8514b12a', category: 'maintenance', reason: 'Scheduler finalizing a task run row it started earlier.' },
   { file: 'scheduled-tasks.ts', functionName: 'completeHistoryRow', table: 'scheduled_tasks', fingerprint: 'db1ff20ebd', category: 'maintenance', reason: 'Scheduler updating last_run status/timestamp on the scheduled task it just executed.' },
   { file: 'scheduled-tasks.ts', functionName: 'fireDueScheduledTasks', table: 'scheduled_tasks', fingerprint: 'b4afc7293f', category: 'maintenance', reason: 'The scheduler finding due tasks across the instance; each fire runs as the task owner and re-checks membership, device and quota.' },
+  { file: 'scheduled-tasks.ts', functionName: 'reloadScheduledTaskForRetry', table: 'scheduled_tasks', fingerprint: '43345a4428', category: 'maintenance', reason: 'Background retry scheduler reloads the task scoped to its recorded org_id and user_id before re-firing.' },
   { file: 'scheduled-tasks.ts', functionName: 'fireScheduledTask', table: 'users', fingerprint: 'b7b9987703', category: 'maintenance', reason: 'Background scheduled task fire looks up the task owner display name for the run actor.' },
 
   // settings.ts
