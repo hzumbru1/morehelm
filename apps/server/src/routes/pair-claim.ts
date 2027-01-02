@@ -34,6 +34,34 @@ interface PairingGrantRow {
   claimed_at: string | null
 }
 
+const MACHINE_ID_RE = /^[A-Za-z0-9._:-]{6,128}$/
+
+export function parseMachineId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  return MACHINE_ID_RE.test(trimmed) ? trimmed : null
+}
+
+export function extractMachineId(configJson: string | null | undefined): string | null {
+  if (!configJson) return null
+  try {
+    const parsed = JSON.parse(configJson) as Record<string, unknown>
+    return parseMachineId(parsed?.machineId)
+  } catch {
+    return null
+  }
+}
+
+export function attachMachineId(configJson: string, machineId: string | null): string {
+  if (!machineId) return configJson
+  try {
+    const parsed = JSON.parse(configJson) as Record<string, unknown>
+    return JSON.stringify({ ...parsed, machineId })
+  } catch {
+    return configJson
+  }
+}
+
 async function findPairingGrant(db: Db, code: string): Promise<ClaimGrant> {
   const row = await db.get<PairingGrantRow>(
     'SELECT id, org_id, created_by, expires_at, claimed_at FROM pairing_codes WHERE code_hash = $1',
@@ -76,6 +104,7 @@ export function registerPairClaimRoute(
         typeof body.name === 'string' && body.name.trim()
           ? body.name.trim().slice(0, MAX_DEVICE_NAME_LENGTH)
           : 'New node'
+      const machineId = parseMachineId(body.machineId)
       const wantsTunnel = body.transport === 'tunnel'
       const config = wantsTunnel ? null : parseCreateConfig(body)
       if (!wantsTunnel) {
@@ -103,31 +132,13 @@ export function registerPairClaimRoute(
       // the code's ten minutes are what bound that, and the person
       // holding the code is the one the minter handed it to.
       if (!wantsTunnel && config) await assertDeviceBaseUrlSaveable(config.baseUrl)
-      const deviceId = newId()
+      let effectiveDeviceId = newId()
+      let deduplicated = false
       const tunnelSecret = wantsTunnel ? generateTunnelSecret() : null
-      const storedConfigJson = wantsTunnel
-        ? JSON.stringify({ transport: 'tunnel', baseUrl: formatTunnelBaseUrl(deviceId), tunnelSecretHash: tunnelSecret!.hash })
-        : serializeOpenTerminalConfig(config!)
       const claimedAt = nowIso()
-      const device: Device & { isHubLocal: boolean } = {
-        id: deviceId,
-        orgId: grant.orgId,
-        ownerUserId: grant.userId,
-        name,
-        kind: 'open-terminal',
-        isHubLocal: false,
-        status: 'unknown',
-        capabilities: OPEN_TERMINAL_DEVICE_CAPABILITIES,
-        sandbox,
-        createdAt: claimedAt,
-        ...(grant.keyId ? { enrollmentKeyId: grant.keyId } : {}),
-        config: { baseUrl: wantsTunnel ? formatTunnelBaseUrl(deviceId) : config!.baseUrl },
-        hasToken: true,
-        transport: wantsTunnel ? 'tunnel' : 'direct',
-      }
-      // Claim, device insert and audit commit or roll back together. The
+      // Claim, device insert/update and audit commit or roll back together. The
       // atomic UPDATE ... WHERE claimed_at IS NULL still decides the race
-      // (only the first caller flips the row), but if the insert then fails,
+      // (only the first caller flips the row), but if the write then fails,
       // the flip rolls back with it — the code stays unclaimed and the
       // installer can retry instead of finding the code permanently burned.
       await withTransaction(db, async (tx) => {
@@ -158,19 +169,93 @@ export function registerPairClaimRoute(
             `the user who created this ${grant.keyId ? 'enrollment key' : 'pairing code'} has not accepted the current terms; they need to sign in and accept them, then run the installer again`,
           )
         }
-        await grant.consume(tx, minter.role, claimedAt, deviceId)
-        await insertDeviceRow(tx, device, storedConfigJson)
+
+        // If the installer sent a stable machineId and this owner already has
+        // an open-terminal device with that machineId in this org, update that
+        // row in place instead of creating a duplicate device entry.
+        if (machineId) {
+          const existingRows = await tx.all<{ id: string; config_json: string | null }>(
+            `SELECT id, config_json FROM devices
+             WHERE org_id = $1 AND owner_user_id = $2 AND kind = 'open-terminal'
+             ORDER BY created_at DESC`,
+            [grant.orgId, grant.userId],
+          )
+          const match = existingRows.find((r) => extractMachineId(r.config_json) === machineId)
+          if (match) {
+            effectiveDeviceId = match.id
+            deduplicated = true
+          }
+        }
+
+        const storedConfigJson = attachMachineId(
+          wantsTunnel
+            ? JSON.stringify({
+                transport: 'tunnel',
+                baseUrl: formatTunnelBaseUrl(effectiveDeviceId),
+                tunnelSecretHash: tunnelSecret!.hash,
+              })
+            : serializeOpenTerminalConfig(config!),
+          machineId,
+        )
+
+        await grant.consume(tx, minter.role, claimedAt, effectiveDeviceId)
+        if (deduplicated) {
+          await tx.run(
+            `UPDATE devices
+             SET name = $1,
+                 status = 'unknown',
+                 config_json = $2,
+                 disconnected_at = NULL,
+                 sandbox_mode = $3,
+                 sandbox_backend = $4,
+                 sandbox_network = $5,
+                 sandbox_workspace_root = $6,
+                 enrollment_key_id = COALESCE($7, enrollment_key_id)
+             WHERE id = $8 AND org_id = $9 AND owner_user_id = $10`,
+            [
+              name,
+              storedConfigJson,
+              sandbox.mode,
+              sandbox.backend,
+              sandbox.network,
+              sandbox.mode !== 'none' ? (sandbox.workspaceRoot ?? null) : null,
+              grant.keyId ?? null,
+              effectiveDeviceId,
+              grant.orgId,
+              grant.userId,
+            ],
+          )
+        } else {
+          const device: Device & { isHubLocal: boolean } = {
+            id: effectiveDeviceId,
+            orgId: grant.orgId,
+            ownerUserId: grant.userId,
+            name,
+            kind: 'open-terminal',
+            isHubLocal: false,
+            status: 'unknown',
+            capabilities: OPEN_TERMINAL_DEVICE_CAPABILITIES,
+            sandbox,
+            createdAt: claimedAt,
+            ...(grant.keyId ? { enrollmentKeyId: grant.keyId } : {}),
+            config: { baseUrl: wantsTunnel ? formatTunnelBaseUrl(effectiveDeviceId) : config!.baseUrl },
+            hasToken: true,
+            transport: wantsTunnel ? 'tunnel' : 'direct',
+          }
+          await insertDeviceRow(tx, device, storedConfigJson)
+        }
         await writeAudit(tx, {
           orgId: grant.orgId,
           actorUserId: grant.userId,
           action: AUDIT_ACTIONS.devicePairingClaim,
           targetType: 'device',
-          targetId: deviceId,
+          targetId: effectiveDeviceId,
           metadata: {
             name,
             via: grant.keyId ? 'enrollment_key' : 'pairing',
             ...(grant.keyId ? { enrollmentKeyId: grant.keyId } : {}),
             transport: wantsTunnel ? 'tunnel' : 'direct',
+            ...(deduplicated ? { deduplicated: true } : {}),
           },
           ip: clientIp(request),
         })
@@ -187,7 +272,9 @@ export function registerPairClaimRoute(
         }).catch((err: unknown) => request.log.warn({ err }, 'enrollment notification failed'))
       }
       return reply.send(
-        tunnelSecret ? { ok: true, deviceId, tunnelToken: tunnelSecret.token } : { ok: true, deviceId },
+        tunnelSecret
+          ? { ok: true, deviceId: effectiveDeviceId, tunnelToken: tunnelSecret.token, ...(deduplicated ? { deduplicated: true } : {}) }
+          : { ok: true, deviceId: effectiveDeviceId, ...(deduplicated ? { deduplicated: true } : {}) },
       )
     } catch (err) {
       return sendError(reply, err)

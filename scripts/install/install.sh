@@ -3646,6 +3646,33 @@ write_tunnel_credentials() {
     "${kvs[@]}"
 }
 
+# Stable per-machine ID so re-running the installer updates the existing device row instead of duplicating it.
+node_machine_id() {
+  local id_file="$PREFIX/etc/machine.id"
+  if [ -r "$id_file" ]; then
+    local saved
+    saved="$(tr -d ' \t\r\n' < "$id_file" 2>/dev/null || true)"
+    if [ -n "$saved" ]; then
+      printf '%s' "$saved"
+      return 0
+    fi
+  fi
+  local candidate=""
+  if [ -r /etc/machine-id ]; then
+    candidate="$(tr -d ' \t\r\n' < /etc/machine-id 2>/dev/null || true)"
+  elif command -v ioreg >/dev/null 2>&1; then
+    candidate="$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/IOPlatformUUID/{print $4; exit}' || true)"
+  fi
+  if [ -z "$candidate" ] && command -v uuidgen >/dev/null 2>&1; then
+    candidate="$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+  fi
+  if [ -n "$candidate" ]; then
+    mkdir -p "$PREFIX/etc" 2>/dev/null || true
+    (umask 077 && printf '%s\n' "$candidate" > "$id_file") 2>/dev/null || true
+    printf '%s' "$candidate"
+  fi
+}
+
 # With --pair-code, exchange the one-time code for a device row on the hub.
 # Failure never fails the install: the summary's pairing string is the
 # fallback, exactly like copying the URL/token by hand.
@@ -3665,11 +3692,15 @@ register_with_hub() {
     return 0
   fi
   # The body goes through a private file: other programs can read command-line arguments.
-  local payload payload_file resp_file claim_ok=0
+  local payload payload_file resp_file claim_ok=0 machine_id machine_field=""
   payload_file="$TMP_DIR/pair-claim-request.json"
   resp_file="$TMP_DIR/pair-claim-response.json"
+  machine_id="$(node_machine_id)"
+  if [ -n "$machine_id" ]; then
+    machine_field=",\"machineId\":\"$(json_escape "$machine_id")\""
+  fi
   if [ "$EFFECTIVE_TRANSPORT" = "tunnel" ]; then
-    payload="{\"$CLAIM_FIELD\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"transport\":\"tunnel\",\"sandbox\":$(sandbox_policy_json)}"
+    payload="{\"$CLAIM_FIELD\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"transport\":\"tunnel\",\"sandbox\":$(sandbox_policy_json)${machine_field}}"
     (umask 077 && printf '%s' "$payload" > "$payload_file")
     emit_cf_access_curl_config | curl -fsS -m 20 -K - -X POST "$PAIR_HUB_URL/api/pair/claim" -H 'content-type: application/json' --data-binary "@$payload_file" -o "$resp_file" 2>/dev/null && claim_ok=1
     rm -f "$payload_file"
@@ -3691,7 +3722,7 @@ register_with_hub() {
     warn "could not pair with $PAIR_HUB_URL in tunnel mode (unreachable from here, or the code expired)."
     return 0
   fi
-  payload="{\"$CLAIM_FIELD\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"baseUrl\":\"$(json_escape "$DEVICE_URL")\",\"token\":\"$(json_escape "$API_KEY")\",\"sandbox\":$(sandbox_policy_json)}"
+  payload="{\"$CLAIM_FIELD\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"baseUrl\":\"$(json_escape "$DEVICE_URL")\",\"token\":\"$(json_escape "$API_KEY")\",\"sandbox\":$(sandbox_policy_json)${machine_field}}"
   (umask 077 && printf '%s' "$payload" > "$payload_file")
   emit_cf_access_curl_config | curl -fsS -m 20 -K - -X POST "$PAIR_HUB_URL/api/pair/claim" -H 'content-type: application/json' --data-binary "@$payload_file" >/dev/null 2>&1 && claim_ok=1
   rm -f "$payload_file"

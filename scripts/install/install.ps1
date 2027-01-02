@@ -3235,11 +3235,27 @@ function Invoke-Install {
                 } catch { }
             }
             try {
-                if ($isTunnelNode) {
-                    $claimBody = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; transport = 'tunnel'; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
-                } else {
-                    $claimBody = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
+                $machineIdPath = Join-Path $etcDir 'machine.id'
+                $machineId = ''
+                if (Test-Path -LiteralPath $machineIdPath) {
+                    $machineId = (Get-Content -LiteralPath $machineIdPath -Raw -ErrorAction SilentlyContinue)
+                    if ($machineId) { $machineId = $machineId.Trim() }
                 }
+                if (-not $machineId) {
+                    try {
+                        $machineId = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name 'MachineGuid' -ErrorAction SilentlyContinue).MachineGuid
+                    } catch { }
+                    if (-not $machineId) { $machineId = [guid]::NewGuid().ToString() }
+                    $machineId = "$machineId".Trim()
+                    Write-ProtectedTextFile -Path $machineIdPath -Lines @($machineId)
+                }
+                if ($isTunnelNode) {
+                    $claimMap = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; transport = 'tunnel'; sandbox = $sandboxPayload }
+                } else {
+                    $claimMap = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload }
+                }
+                if ($machineId) { $claimMap['machineId'] = $machineId }
+                $claimBody = $claimMap | ConvertTo-Json -Compress -Depth 4
                 $claimParams = @{
                     Method = 'Post'
                     Uri = ($Hub.TrimEnd('/') + '/api/pair/claim')
