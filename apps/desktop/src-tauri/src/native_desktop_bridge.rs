@@ -3,6 +3,10 @@
 //! node components (such as `node-tunnel.mjs` / Open Terminal) while
 //! `MoreHelm.app` is running.
 //!
+//! Off unless `MOREHELM_NATIVE_DESKTOP_BRIDGE=1`. Anything that can read the
+//! token file, including an agent running commands on this computer, gets screen
+//! capture and input with the app's own permissions and no approval prompt.
+//!
 //! Security model:
 //! - Binds strictly to `127.0.0.1:0` (never exposed to the LAN).
 //! - Requires a fresh 256-bit per-session Bearer token verified in constant time.
@@ -79,8 +83,15 @@ fn default_discovery_path() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".morehelm/etc/native-desktop.json"))
 }
 
-/// Start the global loopback native-desktop bridge once in the background.
+fn opted_in(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// Start the bridge once in the background, only if the person turned it on.
 pub fn start_in_background() {
+    if !opted_in(std::env::var("MOREHELM_NATIVE_DESKTOP_BRIDGE").ok().as_deref()) {
+        return;
+    }
     let Ok(mut slot) = global_bridge_cell().lock() else {
         return;
     };
@@ -154,12 +165,18 @@ fn write_discovery_file(path: &Path, info: &BridgeDiscovery) -> Result<(), Strin
     }
     let body = serde_json::to_string_pretty(info).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("json.{}.tmp", info.pid));
-    std::fs::write(&tmp, format!("{body}\n")).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
+    options
+        .open(&tmp)
+        .and_then(|mut file| file.write_all(format!("{body}\n").as_bytes()))
+        .map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -332,6 +349,14 @@ mod tests {
     }
 
     #[test]
+    fn stays_off_unless_the_person_turned_it_on() {
+        assert!(!opted_in(None));
+        assert!(!opted_in(Some("")));
+        assert!(!opted_in(Some("0")));
+        assert!(opted_in(Some("1")));
+    }
+
+    #[test]
     fn bridge_enforces_bearer_auth_serves_health_validates_input_and_cleans_discovery() {
         let dir = std::env::temp_dir().join(format!("morehelm-bridge-test-{}", std::process::id()));
         let discovery = dir.join("native-desktop.json");
@@ -364,7 +389,7 @@ mod tests {
         assert!(ok.contains("\"platform\""));
 
         // Invalid input coordinates -> 400.
-        let bad_body = r#"{"kind":"move","x":-5,"y":10}"#;
+        let bad_body = r#"{"type":"move","x":-5,"y":10}"#;
         let bad_input = raw_http_request(
             addr,
             &format!(
@@ -373,6 +398,7 @@ mod tests {
             ),
         );
         assert!(bad_input.starts_with("HTTP/1.1 400"), "got: {bad_input}");
+        assert!(bad_input.contains("coordinates"), "got: {bad_input}");
 
         // Unknown route -> 404.
         let not_found = raw_http_request(
