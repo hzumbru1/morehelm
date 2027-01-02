@@ -214,12 +214,29 @@ fn main() {
             // The main window: the hub itself when configured, the first-run
             // setup page (a local asset) when it is not.
             let window = match &hub_url {
-                Some(hub) => WebviewWindowBuilder::new(app, "main", WebviewUrl::External(hub.clone()))
+                Some(hub) => {
+                    let saved_geom = config::load_main_window_geometry(&handle);
+                    let (width, height) = saved_geom
+                        .map(|g| (f64::from(g.width), f64::from(g.height)))
+                        .unwrap_or((
+                            f64::from(config::DEFAULT_MAIN_WINDOW_WIDTH),
+                            f64::from(config::DEFAULT_MAIN_WINDOW_HEIGHT),
+                        ));
+                    let win = WebviewWindowBuilder::new(
+                        app,
+                        "main",
+                        WebviewUrl::External(hub.clone()),
+                    )
                     .title("MoreHelm")
-                    .inner_size(1280.0, 800.0)
+                    .inner_size(width, height)
                     .min_inner_size(900.0, 600.0)
                     .background_throttling(session::popout_background_throttling_policy())
-                    .build()?,
+                    .build()?;
+                    if let Some(geom) = saved_geom {
+                        config::apply_saved_window_position(&win, geom);
+                    }
+                    win
+                }
                 None => WebviewWindowBuilder::new(
                     app,
                     "main",
@@ -239,7 +256,11 @@ fn main() {
             let close_app = handle.clone();
             let drag_app = handle.clone();
             window.on_window_event(move |event| match event {
+                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
+                    config::record_main_window_geometry(&close_app, &hidden_window, false);
+                }
                 tauri::WindowEvent::CloseRequested { api, .. } => {
+                    config::record_main_window_geometry(&close_app, &hidden_window, true);
                     if tray::has_tray_icon(&close_app) {
                         api.prevent_close();
                         let _ = hidden_window.hide();
@@ -250,6 +271,9 @@ fn main() {
                         api.prevent_close();
                         request_quit_with_active_run_guard(&close_app);
                     }
+                }
+                tauri::WindowEvent::Destroyed => {
+                    config::flush_main_window_geometry(&close_app);
                 }
                 tauri::WindowEvent::DragDrop(drag_event) => {
                     deep_link::handle_drag_drop_event(&drag_app, drag_event);
@@ -304,6 +328,9 @@ fn main() {
                 request_quit_with_active_run_guard(handle);
                 return;
             }
+            config::flush_main_window_geometry(handle);
+        } else if matches!(event, RunEvent::Exit) {
+            config::flush_main_window_geometry(handle);
         }
         if let RunEvent::Exit = &event {
             native_desktop_bridge::shutdown();

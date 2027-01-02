@@ -4,13 +4,17 @@
 //! in the tray menu. Menu actions are handled in Rust — the hub SPA never
 //! sees them.
 
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
+use url::Url;
 
 use crate::config::{
     autostart_is_enabled_safe, current_desktop_shortcuts, menu_accelerator_for_current_os,
@@ -128,6 +132,223 @@ pub fn open_terminal_tray_labels(running: bool) -> (&'static str, &'static str, 
             "start-open-terminal",
             "Start Open Terminal",
         )
+    }
+}
+
+/// Resolve the MoreHelm logs directory (`~/.morehelm/logs`) under `home`.
+pub fn morehelm_logs_dir(home: &Path) -> PathBuf {
+    home.join(".morehelm").join("logs")
+}
+
+fn current_home_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .home_dir()
+        .ok()
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
+}
+
+fn open_logs_folder(app: &AppHandle) -> Result<(), String> {
+    let home = current_home_dir(app)
+        .ok_or_else(|| "cannot resolve user home directory".to_string())?;
+    let morehelm_dir = home.join(".morehelm");
+    if let Ok(meta) = std::fs::symlink_metadata(&morehelm_dir) {
+        if meta.file_type().is_symlink() {
+            return Err("refusing to open logs under symlinked ~/.morehelm".to_string());
+        }
+        if !meta.is_dir() {
+            return Err("~/.morehelm exists but is not a directory".to_string());
+        }
+    }
+    let logs_dir = morehelm_logs_dir(&home);
+    if let Ok(meta) = std::fs::symlink_metadata(&logs_dir) {
+        if meta.file_type().is_symlink() {
+            return Err("refusing to open symlinked logs path".to_string());
+        }
+        if !meta.is_dir() {
+            return Err("logs path exists but is not a directory".to_string());
+        }
+    } else {
+        std::fs::create_dir_all(&logs_dir)
+            .map_err(|e| format!("cannot create logs folder: {e}"))?;
+    }
+    let path_str = logs_dir.to_string_lossy().into_owned();
+    app.opener()
+        .open_path(path_str, None::<String>)
+        .map_err(|e| format!("cannot open logs folder: {e}"))
+}
+
+/// Strictly redact a hub URL down to its `scheme://host[:port]` origin.
+/// Strips any embedded credentials (username/password), paths, query strings,
+/// and fragments, and rejects non-`http`/`https` URLs.
+pub fn redact_hub_origin(raw: Option<&str>) -> String {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "not configured".to_string();
+    };
+    let Ok(url) = Url::parse(raw) else {
+        return "not configured".to_string();
+    };
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return "not configured".to_string();
+    }
+    let origin = url.origin().ascii_serialization();
+    if origin.is_empty() || origin == "null" {
+        "not configured".to_string()
+    } else {
+        origin
+    }
+}
+
+fn sanitize_diag_token(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        fallback.to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Strictly redacted support diagnostics safe to paste into bug reports.
+/// Contains zero secrets, tokens, keys, usernames, paths, or query parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupportDiagnostics {
+    pub app_version: String,
+    pub os: String,
+    pub arch: String,
+    pub hub_origin: String,
+    pub open_terminal_running: bool,
+    pub launch_at_login: bool,
+    pub pending_update: Option<String>,
+}
+
+/// Build a redacted `SupportDiagnostics` snapshot from raw inputs.
+pub fn build_support_diagnostics(
+    app_version: &str,
+    os: &str,
+    arch: &str,
+    hub_url: Option<&str>,
+    open_terminal_running: bool,
+    launch_at_login: bool,
+    pending_update: Option<&str>,
+) -> SupportDiagnostics {
+    let pending = pending_update
+        .map(|v| sanitize_diag_token(v, ""))
+        .filter(|v| !v.is_empty());
+    SupportDiagnostics {
+        app_version: sanitize_diag_token(app_version, "unknown"),
+        os: sanitize_diag_token(os, "unknown"),
+        arch: sanitize_diag_token(arch, "unknown"),
+        hub_origin: redact_hub_origin(hub_url),
+        open_terminal_running,
+        launch_at_login,
+        pending_update: pending,
+    }
+}
+
+/// Render a redacted `SupportDiagnostics` snapshot as plain text for clipboard copy.
+pub fn format_support_diagnostics(diag: &SupportDiagnostics) -> String {
+    let ot_status = if diag.open_terminal_running {
+        "running"
+    } else {
+        "stopped"
+    };
+    let autostart = if diag.launch_at_login {
+        "enabled"
+    } else {
+        "disabled"
+    };
+    let pending = diag.pending_update.as_deref().unwrap_or("none");
+    format!(
+        "MoreHelm Desktop Diagnostics\n\
+         - Version: {}\n\
+         - OS: {} ({})\n\
+         - Hub: {}\n\
+         - Open Terminal: {}\n\
+         - Launch at Login: {}\n\
+         - Pending Update: {}\n",
+        diag.app_version, diag.os, diag.arch, diag.hub_origin, ot_status, autostart, pending
+    )
+}
+
+fn collect_support_diagnostics(app: &AppHandle) -> SupportDiagnostics {
+    let version = app.package_info().version.to_string();
+    let hub = resolve_hub_url(app);
+    let pending = pending_update_version();
+    build_support_diagnostics(
+        &version,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        hub.as_ref().map(Url::as_str),
+        is_local_open_terminal_running_cached(),
+        autostart_is_enabled_safe(app),
+        pending.as_deref(),
+    )
+}
+
+fn write_stdin_to_command(program: &str, args: &[&str], text: &str) -> Result<(), String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::local_agent::CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("cannot start {program}: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("cannot write to {program}: {e}"))?;
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("cannot wait on {program}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{program} exited with status {status}"))
+    }
+}
+
+fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        write_stdin_to_command("/usr/bin/pbcopy", &[], text)
+    }
+    #[cfg(windows)]
+    {
+        let clip_path = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .map(|root| root.join("System32").join("clip.exe"))
+            .filter(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "clip.exe".to_string());
+        write_stdin_to_command(&clip_path, &[], text)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let candidates: &[(&str, &[&str])] = &[
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ];
+        let mut last_err = "no clipboard utility found (tried wl-copy, xclip, xsel)".to_string();
+        for (prog, args) in candidates {
+            match write_stdin_to_command(prog, args, text) {
+                Ok(()) => return Ok(()),
+                Err(e) => last_err = e,
+            }
+        }
+        Err(last_err)
     }
 }
 
@@ -259,6 +480,13 @@ fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
     let macos_permissions_item = MenuItemBuilder::with_id("macos-permissions", "macOS Permissions…")
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
+    let open_logs = MenuItemBuilder::with_id("open-logs", "Open Logs Folder")
+        .build(app)
+        .map_err(|e| format!("cannot build tray menu: {e}"))?;
+    let copy_diagnostics =
+        MenuItemBuilder::with_id("copy-diagnostics", "Copy Support Diagnostics")
+            .build(app)
+            .map_err(|e| format!("cannot build tray menu: {e}"))?;
     let check_updates = MenuItemBuilder::with_id("check-updates", "Check for Updates…")
         .build(app)
         .map_err(|e| format!("cannot build tray menu: {e}"))?;
@@ -285,6 +513,11 @@ fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
     {
         builder = builder.item(&macos_permissions_item);
     }
+
+    builder = builder
+        .item(&open_logs)
+        .item(&copy_diagnostics)
+        .separator();
 
     if let Some(version) = pending_update {
         let install_update = MenuItemBuilder::with_id(
@@ -412,6 +645,19 @@ pub fn build_tray(app: &AppHandle) -> Result<(), String> {
             }
             "macos-permissions" => {
                 crate::macos_permissions::open_permissions_interactive(app);
+            }
+            "open-logs" => {
+                if let Err(e) = open_logs_folder(app) {
+                    eprintln!("[morehelm-desktop] {e}");
+                }
+            }
+            "copy-diagnostics" => {
+                let text = format_support_diagnostics(&collect_support_diagnostics(app));
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(e) = copy_text_to_clipboard(&text) {
+                        eprintln!("[morehelm-desktop] cannot copy support diagnostics: {e}");
+                    }
+                });
             }
             "install-update" => {
                 let handle = app.clone();
@@ -585,5 +831,82 @@ mod tests {
         assert_eq!(next_tray_retry_delay(3), Some(std::time::Duration::from_secs(15)));
         assert_eq!(next_tray_retry_delay(4), Some(std::time::Duration::from_secs(30)));
         assert_eq!(next_tray_retry_delay(5), None);
+    }
+
+    #[test]
+    fn morehelm_logs_dir_joins_dot_morehelm_logs() {
+        assert_eq!(
+            morehelm_logs_dir(Path::new("/home/alice")),
+            PathBuf::from("/home/alice/.morehelm/logs")
+        );
+    }
+
+    #[test]
+    fn redact_hub_origin_strips_credentials_paths_queries_and_rejects_non_http() {
+        assert_eq!(
+            redact_hub_origin(Some(
+                "https://alice:super-secret-pw@hub.example.com:8443/chat/123?token=sk-live-999&api_key=abc#frag"
+            )),
+            "https://hub.example.com:8443"
+        );
+        assert_eq!(
+            redact_hub_origin(Some("http://127.0.0.1:8787/api?session=secret_cookie")),
+            "http://127.0.0.1:8787"
+        );
+        assert_eq!(
+            redact_hub_origin(Some("http://[::1]:8787/foo?bar=1")),
+            "http://[::1]:8787"
+        );
+        assert_eq!(
+            redact_hub_origin(Some("file:///Users/alice/.morehelm/etc/hub.env")),
+            "not configured"
+        );
+        assert_eq!(redact_hub_origin(Some("not a url")), "not configured");
+        assert_eq!(redact_hub_origin(None), "not configured");
+    }
+
+    #[test]
+    fn support_diagnostics_redacts_secrets_tokens_keys_and_usernames() {
+        let diag = build_support_diagnostics(
+            "0.17.0-alpha.2",
+            "macos",
+            "aarch64",
+            Some("https://jdoe:my_secret_pass@hub.internal.example:8787/invite/tok_abc?api_key=sk-secret-12345&bearer=xyz"),
+            true,
+            false,
+            Some("0.18.0-rc.1\ninjected-line"),
+        );
+        let text = format_support_diagnostics(&diag);
+
+        assert!(text.contains("Version: 0.17.0-alpha.2"), "{text}");
+        assert!(text.contains("OS: macos (aarch64)"), "{text}");
+        assert!(text.contains("Hub: https://hub.internal.example:8787"), "{text}");
+        assert!(text.contains("Open Terminal: running"), "{text}");
+        assert!(text.contains("Launch at Login: disabled"), "{text}");
+
+        // Must never leak credentials, usernames, paths, query params, tokens, or newlines.
+        for forbidden in [
+            "jdoe",
+            "my_secret_pass",
+            "tok_abc",
+            "sk-secret-12345",
+            "api_key",
+            "bearer",
+            "xyz",
+            "/invite",
+            "\ninjected-line",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "diagnostics leaked forbidden substring {forbidden:?} in:\n{text}"
+            );
+        }
+
+        // Unconfigured hub & stopped Open Terminal render cleanly.
+        let idle = build_support_diagnostics("0.17.0", "linux", "x86_64", None, false, true, None);
+        let idle_text = format_support_diagnostics(&idle);
+        assert!(idle_text.contains("Hub: not configured"), "{idle_text}");
+        assert!(idle_text.contains("Open Terminal: stopped"), "{idle_text}");
+        assert!(idle_text.contains("Pending Update: none"), "{idle_text}");
     }
 }

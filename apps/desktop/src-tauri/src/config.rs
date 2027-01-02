@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -30,6 +31,40 @@ pub const DEV_HUB_URL: &str = "http://127.0.0.1:5173";
 
 const MAX_SHORTCUT_LEN: usize = 64;
 
+/// Default logical size for the main hub workspace window.
+pub const DEFAULT_MAIN_WINDOW_WIDTH: u32 = 1280;
+pub const DEFAULT_MAIN_WINDOW_HEIGHT: u32 = 800;
+
+/// Sane logical pixel bounds for persisted main-window geometry.
+pub const MIN_WINDOW_WIDTH: u32 = 480;
+pub const MAX_WINDOW_WIDTH: u32 = 7680;
+pub const MIN_WINDOW_HEIGHT: u32 = 400;
+pub const MAX_WINDOW_HEIGHT: u32 = 4320;
+
+/// Sane logical coordinate bounds for persisted main-window positions
+/// (covers multi-monitor virtual desktops while rejecting Windows minimized
+/// sentinels like `-32000` and corrupted offscreen coordinates).
+pub const MIN_WINDOW_COORD: i32 = -16384;
+pub const MAX_WINDOW_COORD: i32 = 16384;
+
+/// Minimum pixel overlap required with at least one active monitor before
+/// restoring a persisted window position.
+const MIN_VISIBLE_OVERLAP_PX: i64 = 64;
+
+/// Minimum interval between disk flushes when dragging/resizing the window.
+const WINDOW_GEOMETRY_SAVE_THROTTLE: Duration = Duration::from_secs(2);
+
+/// Persisted logical geometry of the main hub workspace window.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WindowGeometry {
+    pub width: u32,
+    pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DesktopConfig {
     pub hub_url: Option<String>,
@@ -37,6 +72,8 @@ pub struct DesktopConfig {
     pub quick_entry_shortcut: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshot_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_window: Option<WindowGeometry>,
 }
 
 /// Active & default global shortcuts exposed to the configured hub UI.
@@ -75,6 +112,216 @@ impl Default for ActiveShortcuts {
 }
 
 static ACTIVE_SHORTCUTS: OnceLock<Mutex<ActiveShortcuts>> = OnceLock::new();
+
+#[derive(Debug, Default)]
+struct WindowGeometryState {
+    latest: Option<WindowGeometry>,
+    last_saved: Option<WindowGeometry>,
+    last_saved_at: Option<Instant>,
+}
+
+static WINDOW_GEOMETRY_STATE: OnceLock<Mutex<WindowGeometryState>> = OnceLock::new();
+
+fn window_geometry_lock() -> &'static Mutex<WindowGeometryState> {
+    WINDOW_GEOMETRY_STATE.get_or_init(|| Mutex::new(WindowGeometryState::default()))
+}
+
+/// Clamp a persisted `WindowGeometry` into safe logical pixel bounds,
+/// dropping `x`/`y` whenever either coordinate is missing or outside
+/// `MIN_WINDOW_COORD..=MAX_WINDOW_COORD`.
+pub fn clamp_window_geometry(raw: WindowGeometry) -> WindowGeometry {
+    let width = raw.width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
+    let height = raw.height.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT);
+    let (x, y) = match (raw.x, raw.y) {
+        (Some(x), Some(y))
+            if (MIN_WINDOW_COORD..=MAX_WINDOW_COORD).contains(&x)
+                && (MIN_WINDOW_COORD..=MAX_WINDOW_COORD).contains(&y) =>
+        {
+            (Some(x), Some(y))
+        }
+        _ => (None, None),
+    };
+    WindowGeometry {
+        width,
+        height,
+        x,
+        y,
+    }
+}
+
+/// Validate a live window's reported logical size and position before storing
+/// it. Minimized windows and collapsed/bogus dimensions smaller than
+/// `MIN_WINDOW_WIDTH x MIN_WINDOW_HEIGHT` are ignored (`None`) so they never
+/// clobber the user's real workspace geometry.
+pub fn capture_window_geometry(
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    is_minimized: bool,
+) -> Option<WindowGeometry> {
+    if is_minimized || width < MIN_WINDOW_WIDTH || height < MIN_WINDOW_HEIGHT {
+        return None;
+    }
+    Some(clamp_window_geometry(WindowGeometry {
+        width,
+        height,
+        x: Some(x),
+        y: Some(y),
+    }))
+}
+
+/// Return true when a window at `(x, y)` with size `(width, height)` has at
+/// least `MIN_VISIBLE_OVERLAP_PX` of horizontal and vertical overlap with at
+/// least one monitor rectangle `(mx, my, mw, mh)` (all in logical pixels).
+///
+/// When `monitors` is empty (e.g. monitor enumeration unavailable), falls back
+/// to checking that `(x, y)` is inside `MIN_WINDOW_COORD..=MAX_WINDOW_COORD`.
+pub fn is_position_on_any_monitor(
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    monitors: &[(i32, i32, u32, u32)],
+) -> bool {
+    if !(MIN_WINDOW_COORD..=MAX_WINDOW_COORD).contains(&x)
+        || !(MIN_WINDOW_COORD..=MAX_WINDOW_COORD).contains(&y)
+    {
+        return false;
+    }
+    if monitors.is_empty() {
+        return true;
+    }
+    let wx1 = i64::from(x);
+    let wy1 = i64::from(y);
+    let wx2 = wx1 + i64::from(width);
+    let wy2 = wy1 + i64::from(height);
+    monitors.iter().any(|&(mx, my, mw, mh)| {
+        let mx1 = i64::from(mx);
+        let my1 = i64::from(my);
+        let mx2 = mx1 + i64::from(mw);
+        let my2 = my1 + i64::from(mh);
+        let overlap_w = wx2.min(mx2) - wx1.max(mx1);
+        let overlap_h = wy2.min(my2) - wy1.max(my1);
+        overlap_w >= MIN_VISIBLE_OVERLAP_PX && overlap_h >= MIN_VISIBLE_OVERLAP_PX
+    })
+}
+
+/// Load and clamp the persisted main-window geometry, if any.
+pub fn load_main_window_geometry(app: &AppHandle) -> Option<WindowGeometry> {
+    load_config(app).main_window.map(clamp_window_geometry)
+}
+
+/// Record the main window's current logical geometry from live Tauri state.
+/// When `flush` is false, disk writes are throttled so drag/resize storms do
+/// not hammer `hub.json`; pass `flush = true` on close/exit.
+pub fn record_main_window_geometry(app: &AppHandle, window: &WebviewWindow, flush: bool) {
+    // Only persist geometry for the main hub workspace (never setup.html).
+    if let Ok(url) = window.url() {
+        if !matches!(url.scheme(), "http" | "https") {
+            return;
+        }
+    }
+    let is_minimized = window.is_minimized().unwrap_or(false);
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let Ok(phys_size) = window.inner_size() else {
+        return;
+    };
+    let Ok(phys_pos) = window.outer_position() else {
+        return;
+    };
+    let logical_size = phys_size.to_logical::<f64>(scale);
+    let logical_pos = phys_pos.to_logical::<f64>(scale);
+    let width = logical_size.width.round().clamp(0.0, u32::MAX as f64) as u32;
+    let height = logical_size.height.round().clamp(0.0, u32::MAX as f64) as u32;
+    let x = logical_pos.x.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+    let y = logical_pos.y.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+
+    let Some(geom) = capture_window_geometry(width, height, x, y, is_minimized) else {
+        return;
+    };
+
+    let should_write = {
+        let mut state = window_geometry_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        state.latest = Some(geom);
+        let changed = state.last_saved != Some(geom);
+        let throttle_ok = flush
+            || state
+                .last_saved_at
+                .map(|t| t.elapsed() >= WINDOW_GEOMETRY_SAVE_THROTTLE)
+                .unwrap_or(true);
+        changed && throttle_ok
+    };
+
+    if should_write {
+        persist_main_window_geometry(app, geom);
+    }
+}
+
+/// Flush any buffered main-window geometry to `hub.json` (called on app exit).
+pub fn flush_main_window_geometry(app: &AppHandle) {
+    let pending = {
+        let state = window_geometry_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match state.latest {
+            Some(geom) if state.last_saved != Some(geom) => Some(geom),
+            _ => None,
+        }
+    };
+    if let Some(geom) = pending {
+        persist_main_window_geometry(app, geom);
+    }
+}
+
+fn persist_main_window_geometry(app: &AppHandle, geom: WindowGeometry) {
+    let mut cfg = load_config(app);
+    cfg.main_window = Some(geom);
+    if let Err(e) = save_config(app, &cfg) {
+        eprintln!("[morehelm-desktop] cannot save window geometry: {e}");
+        return;
+    }
+    let mut state = window_geometry_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    state.last_saved = Some(geom);
+    state.last_saved_at = Some(Instant::now());
+}
+
+/// Apply a persisted `(x, y)` position to `window` only if it intersects at
+/// least one currently connected monitor.
+pub fn apply_saved_window_position(window: &WebviewWindow, geom: WindowGeometry) {
+    let (Some(x), Some(y)) = (geom.x, geom.y) else {
+        return;
+    };
+    let monitors: Vec<(i32, i32, u32, u32)> = window
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let sf = m.scale_factor();
+            let sf = if sf.is_finite() && sf > 0.0 { sf } else { 1.0 };
+            let pos = m.position().to_logical::<f64>(sf);
+            let size = m.size().to_logical::<f64>(sf);
+            (
+                pos.x.round() as i32,
+                pos.y.round() as i32,
+                size.width.round().max(0.0) as u32,
+                size.height.round().max(0.0) as u32,
+            )
+        })
+        .collect();
+    if is_position_on_any_monitor(x, y, geom.width, geom.height, &monitors) {
+        let _ = window.set_position(tauri::LogicalPosition::new(f64::from(x), f64::from(y)));
+    }
+}
 
 fn active_shortcuts_lock() -> &'static Mutex<ActiveShortcuts> {
     ACTIVE_SHORTCUTS.get_or_init(|| Mutex::new(ActiveShortcuts::default()))
@@ -793,10 +1040,135 @@ mod tests {
             hub_url: Some("https://hub.example.com/".to_string()),
             quick_entry_shortcut: Some("Ctrl+Alt+O".to_string()),
             screenshot_shortcut: Some("CmdOrCtrl+Shift+X".to_string()),
+            main_window: Some(WindowGeometry {
+                width: 1440,
+                height: 900,
+                x: Some(120),
+                y: Some(80),
+            }),
         };
         let encoded = serde_json::to_string(&with_shortcuts).unwrap();
         let round_trip: DesktopConfig = serde_json::from_str(&encoded).unwrap();
         assert_eq!(round_trip, with_shortcuts);
+        assert!(legacy.main_window.is_none());
+    }
+
+    #[test]
+    fn window_geometry_clamps_bounds_and_rejects_minimized_or_offscreen_coords() {
+        // Clamps below-minimum and above-maximum dimensions into sane bounds.
+        assert_eq!(
+            clamp_window_geometry(WindowGeometry {
+                width: 100,
+                height: 50,
+                x: Some(100),
+                y: Some(200),
+            }),
+            WindowGeometry {
+                width: MIN_WINDOW_WIDTH,
+                height: MIN_WINDOW_HEIGHT,
+                x: Some(100),
+                y: Some(200),
+            }
+        );
+        assert_eq!(
+            clamp_window_geometry(WindowGeometry {
+                width: 99_999,
+                height: 50_000,
+                x: Some(-1200),
+                y: Some(0),
+            }),
+            WindowGeometry {
+                width: MAX_WINDOW_WIDTH,
+                height: MAX_WINDOW_HEIGHT,
+                x: Some(-1200),
+                y: Some(0),
+            }
+        );
+
+        // Windows minimized sentinel (-32000, -32000) and extreme offscreen coords are dropped.
+        assert_eq!(
+            clamp_window_geometry(WindowGeometry {
+                width: 1280,
+                height: 800,
+                x: Some(-32000),
+                y: Some(-32000),
+            }),
+            WindowGeometry {
+                width: 1280,
+                height: 800,
+                x: None,
+                y: None,
+            }
+        );
+        assert_eq!(
+            clamp_window_geometry(WindowGeometry {
+                width: 1280,
+                height: 800,
+                x: Some(100),
+                y: Some(50_000),
+            }),
+            WindowGeometry {
+                width: 1280,
+                height: 800,
+                x: None,
+                y: None,
+            }
+        );
+        // Partial coords (only x or only y) are dropped cleanly.
+        assert_eq!(
+            clamp_window_geometry(WindowGeometry {
+                width: 1280,
+                height: 800,
+                x: Some(100),
+                y: None,
+            }),
+            WindowGeometry {
+                width: 1280,
+                height: 800,
+                x: None,
+                y: None,
+            }
+        );
+
+        // Capturing live geometry ignores minimized or collapsed windows.
+        assert!(capture_window_geometry(1280, 800, 100, 100, true).is_none());
+        assert!(capture_window_geometry(160, 28, -32000, -32000, false).is_none());
+        assert!(capture_window_geometry(0, 0, 0, 0, false).is_none());
+        assert_eq!(
+            capture_window_geometry(1400, 900, 50, 60, false),
+            Some(WindowGeometry {
+                width: 1400,
+                height: 900,
+                x: Some(50),
+                y: Some(60),
+            })
+        );
+        // Valid size with bogus position keeps size and drops position.
+        assert_eq!(
+            capture_window_geometry(1400, 900, -32000, -32000, false),
+            Some(WindowGeometry {
+                width: 1400,
+                height: 900,
+                x: None,
+                y: None,
+            })
+        );
+    }
+
+    #[test]
+    fn window_position_monitor_check_accepts_visible_and_rejects_unplugged_monitors() {
+        let monitors = [(0, 0, 1920, 1080), (-1440, 0, 1440, 900)];
+        // Primary monitor
+        assert!(is_position_on_any_monitor(100, 100, 1280, 800, &monitors));
+        // Secondary monitor to the left
+        assert!(is_position_on_any_monitor(-1200, 50, 1280, 800, &monitors));
+        // Completely offscreen (e.g. unplugged monitor to the right)
+        assert!(!is_position_on_any_monitor(2560, 100, 1280, 800, &monitors));
+        // Barely touching edge (< 64px overlap) is rejected
+        assert!(!is_position_on_any_monitor(1900, 100, 1280, 800, &monitors));
+        // Empty monitor list falls back to coordinate range check
+        assert!(is_position_on_any_monitor(100, 100, 1280, 800, &[]));
+        assert!(!is_position_on_any_monitor(-32000, -32000, 1280, 800, &[]));
     }
 
     #[test]
