@@ -6511,11 +6511,11 @@ export function startMyHubWorkspace(): Promise<HubWorkspaceStatusResponse> {
 }
 
 /** `POST /api/hub-workspaces/me/stop` — put the caller's Hub Workspace to sleep (keeps files). */
-export function stopMyHubWorkspace(): Promise<HubWorkspaceStatusResponse> {
-  return post<HubWorkspaceStatusResponse>('/api/hub-workspaces/me/stop', {})
+export function stopMyHubWorkspace(): Promise<{ ok: boolean }> {
+  return post<{ ok: boolean }>('/api/hub-workspaces/me/stop', {})
 }
 
 /** `DELETE /api/hub-workspaces/me` — stop and permanently delete the caller's Hub Workspace files. */
-export function resetMyHubWorkspace(): Promise<HubWorkspaceStatusResponse> {
-  return request<HubWorkspaceStatusResponse>('/api/hub-workspaces/me', { method: 'DELETE' })
+export function resetMyHubWorkspace(): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>('/api/hub-workspaces/me', { method: 'DELETE' })
 }

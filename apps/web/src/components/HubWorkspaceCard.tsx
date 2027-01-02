@@ -7,6 +7,7 @@ import {
   stopMyHubWorkspace,
   type HubWorkspaceStatusResponse,
 } from '../api.js'
+import { runWorkspaceAction } from '../hub-workspace-action.js'
 import { Banner, Button, ButtonGroup, Dialog, Icon, SectionCard, Tag } from '../ui/index.js'
 
 function formatRelativeTime(timestampMs: number): string {
@@ -49,12 +50,12 @@ export function HubWorkspaceCard() {
     setBusy(kind)
     setError('')
     try {
-      const next =
-        kind === 'start'
-          ? await startMyHubWorkspace()
-          : kind === 'stop'
-            ? await stopMyHubWorkspace()
-            : await resetMyHubWorkspace()
+      const next = await runWorkspaceAction(kind, {
+        start: startMyHubWorkspace,
+        stop: stopMyHubWorkspace,
+        reset: resetMyHubWorkspace,
+        status: getMyHubWorkspace,
+      })
       setStatus(next)
       if (kind === 'reset') setConfirmReset(false)
     } catch (err) {
