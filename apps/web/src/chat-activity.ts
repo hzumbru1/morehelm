@@ -7,6 +7,7 @@
  */
 import type { MessagePart, MessageTextPart, MessageThinkingPart, MessageToolPart } from '@morehelm/shared'
 import { computeUnifiedDiff, editTargetPath } from './components/DiffView.js'
+import { formatThinkingStepLabel } from './ux-wave2.js'
 
 type StepKind = 'read' | 'search' | 'list' | 'fetch' | 'web' | 'edit' | 'write' | 'run' | 'plan' | 'other'
 
@@ -296,9 +297,13 @@ export interface ActivityLine {
 export function describeGroup(
   group: Pick<ActivityGroup, 'steps'>,
   live?: 'running' | 'waiting',
+  elapsedMs?: number | null,
 ): ActivityLine {
   const tools = group.steps.filter((step) => step.type === 'tool')
-  if (tools.length === 0) return { label: live ? 'Thinking' : 'Thought', changes: null, note: null, tone: 'plain' }
+  if (tools.length === 0) {
+    const { label, tone } = formatThinkingStepLabel(live, elapsedMs)
+    return { label, changes: null, note: null, tone }
+  }
 
   const current = live ? tools.filter((tool) => tool.ok === undefined).at(-1) : undefined
   if (current) {
