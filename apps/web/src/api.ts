@@ -6485,3 +6485,37 @@ export function revokeBrowserBridgeToken(id: string): Promise<{ ok: boolean; id:
 export function getBrowserBridgeStatus(): Promise<BrowserBridgeStatus> {
   return request<BrowserBridgeStatus>('/api/browser-bridge/status')
 }
+
+/* ------------------------------------------------------ hub workspaces ---- */
+
+export interface HubWorkspaceSnapshot {
+  containerName: string
+  startedAt: number
+  lastUsedAt: number
+}
+
+export interface HubWorkspaceStatusResponse {
+  enabled: boolean
+  active: boolean
+  workspace: HubWorkspaceSnapshot | null
+}
+
+/** `GET /api/hub-workspaces/me` — status of the caller's persistent Hub Workspace. */
+export function getMyHubWorkspace(): Promise<HubWorkspaceStatusResponse> {
+  return request<HubWorkspaceStatusResponse>('/api/hub-workspaces/me')
+}
+
+/** `POST /api/hub-workspaces/me/start` — start (or wake) the caller's Hub Workspace. */
+export function startMyHubWorkspace(): Promise<HubWorkspaceStatusResponse> {
+  return post<HubWorkspaceStatusResponse>('/api/hub-workspaces/me/start', {})
+}
+
+/** `POST /api/hub-workspaces/me/stop` — put the caller's Hub Workspace to sleep (keeps files). */
+export function stopMyHubWorkspace(): Promise<{ ok: boolean }> {
+  return post<{ ok: boolean }>('/api/hub-workspaces/me/stop', {})
+}
+
+/** `DELETE /api/hub-workspaces/me` — stop and permanently delete the caller's Hub Workspace files. */
+export function resetMyHubWorkspace(): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>('/api/hub-workspaces/me', { method: 'DELETE' })
+}

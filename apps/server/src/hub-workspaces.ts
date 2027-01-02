@@ -76,6 +76,9 @@ export interface HubWorkspaceProvider {
   sleepIdle(nowMs?: number): Promise<number>
   stopUser(orgId: string, userId: string): Promise<void>
   deleteUserWorkspace(orgId: string, userId: string): Promise<void>
+  /** Stop every container, leaving the manager usable (a restore). */
+  stopAll(): Promise<void>
+  /** Stop everything for good (shutdown). */
   disposeAll(): Promise<void>
   listActive(): HubWorkspaceInfo[]
 }
@@ -442,9 +445,7 @@ export function createHubWorkspaceManager(config: HubWorkspaceConfig): HubWorksp
     await rm(workspaceDir, { recursive: true, force: true })
   }
 
-  async function disposeAll(): Promise<void> {
-    disposed = true
-    if (sweepTimer) clearInterval(sweepTimer)
+  async function stopAll(): Promise<void> {
     await Promise.allSettled([...starting.values()])
     const entries = [...active.values()]
     active.clear()
@@ -453,6 +454,12 @@ export function createHubWorkspaceManager(config: HubWorkspaceConfig): HubWorksp
         runner.run('docker', ['rm', '-f', entry.containerName], { timeoutMs: 10_000 }).catch(() => undefined),
       ),
     )
+  }
+
+  async function disposeAll(): Promise<void> {
+    disposed = true
+    if (sweepTimer) clearInterval(sweepTimer)
+    await stopAll()
   }
 
   function listActive(): HubWorkspaceInfo[] {
@@ -465,6 +472,7 @@ export function createHubWorkspaceManager(config: HubWorkspaceConfig): HubWorksp
     sleepIdle,
     stopUser,
     deleteUserWorkspace,
+    stopAll,
     disposeAll,
     listActive,
   }

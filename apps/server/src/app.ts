@@ -196,6 +196,8 @@ import {
 import { registerQuotaRoutes } from './routes/quota.js'
 import { registerOutsideAccessRoutes } from './routes/outside-access.js'
 import { registerTaskWebhookRoutes } from './routes/task-webhooks.js'
+import { registerHubWorkspaceRoutes } from './routes/hub-workspaces.js'
+import type { HubWorkspaceProvider } from './hub-workspaces.js'
 import { registerSecurity } from './security.js'
 
 export interface BuildAppOptions {
@@ -238,6 +240,7 @@ export interface BuildAppOptions {
    * fixture directory here; production leaves it unset.
    */
   updatesDir?: string | null
+  hubWorkspaces?: HubWorkspaceProvider | null
   /**
    * TLS credentials for built-in HTTPS (default: plain HTTP). Resolved by
    * the entry point from `TLS_CERT_FILE`/`TLS_KEY_FILE` (see src/tls.ts);
@@ -715,6 +718,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     }
     const scheduledTaskRetries = createScheduledTaskRetryManager(db, { startRun: chatHandle.startRun, runs })
     stopScheduledTaskRetries = () => scheduledTaskRetries.stop()
+    const hubWorkspaces = registerHubWorkspaceRoutes(instance, db, options.hubWorkspaces)
     registerBackupRoutes(instance, db, {
       isRestoring: isRestoringBackup,
       beforeRestore: async () => {
@@ -738,10 +742,8 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         artifactCollab.disconnectAll()
         await drainThenDisconnect({
           work: () => Promise.allSettled([
-            runs.cancelAll(),
-            ephemeral.disposeAllSessions(),
-            acpSessionPool.disposeAll(),
-            getSharedHostedMcpManager(db).disposeAll(),
+            runs.cancelAll(), ephemeral.disposeAllSessions(), acpSessionPool.disposeAll(),
+            getSharedHostedMcpManager(db).disposeAll(), hubWorkspaces?.stopAll() ?? Promise.resolve(),
           ]),
           disconnect: () => nodeTunnels.closeAllConnections(1001, 'backup restore'),
         })
@@ -768,7 +770,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
           work: () => acpSessionPool.disposeAll(),
           disconnect: () => nodeTunnels.closeAllConnections(1001, 'backup restore'),
         })
-        await getSharedHostedMcpManager(db).disposeAll().catch(() => undefined)
+        await Promise.allSettled([getSharedHostedMcpManager(db).disposeAll(), hubWorkspaces?.stopAll() ?? Promise.resolve()])
       },
       afterRestore: () => { restoringBackup = false },
     })
@@ -785,6 +787,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
           chatHandle.disconnectOrgUser(orgId, userId)
           artifactCollab.disconnectOrgUser(orgId, userId)
           await agentBrowser.closeSessionsForUser(orgId, userId).catch(() => 0)
+          await hubWorkspaces?.stopUser(orgId, userId).catch(() => undefined) // files stay: a reset runs this too
           return ephemeral.disposeSessionsForUser(orgId, userId)
         },
         disposeSessionsForUserOnDevice: ephemeral.disposeSessionsForUserOnDevice,
