@@ -740,7 +740,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         await drainThenDisconnect({
           work: () => Promise.allSettled([
             runs.cancelAll(), ephemeral.disposeAllSessions(), acpSessionPool.disposeAll(),
-            getSharedHostedMcpManager(db).disposeAll(), hubWorkspaces?.disposeAll() ?? Promise.resolve(),
+            getSharedHostedMcpManager(db).disposeAll(), hubWorkspaces?.stopAll() ?? Promise.resolve(),
           ]),
           disconnect: () => nodeTunnels.closeAllConnections(1001, 'backup restore'),
         })
@@ -766,7 +766,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
           work: () => acpSessionPool.disposeAll(),
           disconnect: () => nodeTunnels.closeAllConnections(1001, 'backup restore'),
         })
-        await Promise.allSettled([getSharedHostedMcpManager(db).disposeAll(), hubWorkspaces?.disposeAll() ?? Promise.resolve()])
+        await Promise.allSettled([getSharedHostedMcpManager(db).disposeAll(), hubWorkspaces?.stopAll() ?? Promise.resolve()])
       },
       afterRestore: () => {
         restoringBackup = false
@@ -788,7 +788,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
           chatHandle.disconnectOrgUser(orgId, userId)
           artifactCollab.disconnectOrgUser(orgId, userId)
           await agentBrowser.closeSessionsForUser(orgId, userId).catch(() => 0)
-          await hubWorkspaces?.deleteUserWorkspace(orgId, userId).catch(() => undefined)
+          await hubWorkspaces?.stopUser(orgId, userId).catch(() => undefined) // files stay: a reset runs this too
           return ephemeral.disposeSessionsForUser(orgId, userId)
         },
         disposeSessionsForUserOnDevice: ephemeral.disposeSessionsForUserOnDevice,
