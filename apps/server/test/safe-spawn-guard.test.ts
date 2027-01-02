@@ -34,6 +34,7 @@ const ALLOWED_CHILD_PROCESS_FILES = new Set<string>([
   'checkpoints.ts',
   'device/git-local.ts',
   'hosted-mcp-runner.ts',
+  'hub-workspaces.ts',
   'keep-awake.ts',
   'local-providers.ts',
   'mcp-check.ts',
