@@ -9,7 +9,7 @@ import {
   defaultPairTransport,
   isHttpsTunnelHubUrl,
 } from '../apps/web/src/device-tunnel-commands.ts'
-import { deviceState } from '../apps/web/src/device-state.ts'
+import { deviceState, tunnelFixHintCommand } from '../apps/web/src/device-state.ts'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -172,4 +172,16 @@ test('DeviceTunnelModal, Devices.tsx, PairNodeWizard.tsx, and api.ts meet Task 9
   assert.match(pairSource, /pair-transport/)
   // Review #9: Create pairing code gated on !tunnelNeedsHttps.
   assert.match(pairSource, /disabled=\{minting \|\| !hub \|\| tunnelNeedsHttps\}/)
+})
+
+test('tunnelFixHintCommand restarts both Open Terminal and Node Tunnel and returns null for unknown platform', () => {
+  const win = tunnelFixHintCommand('win32')
+  assert.ok(win && win.includes('MoreHelm Open Terminal') && win.includes('MoreHelm Node Tunnel'))
+  const mac = tunnelFixHintCommand('darwin')
+  assert.ok(mac && mac.includes('dev.morehelm.open-terminal') && mac.includes('dev.morehelm.node-tunnel'))
+  const linux = tunnelFixHintCommand('linux')
+  assert.ok(linux && linux.includes('morehelm-open-terminal.service') && linux.includes('morehelm-node-tunnel.service'))
+  assert.equal(tunnelFixHintCommand(null), null)
+  assert.equal(tunnelFixHintCommand(undefined), null)
+  assert.equal(tunnelFixHintCommand('unknown'), null)
 })

@@ -88,10 +88,17 @@ export function formatTunnelDetailsLine(telemetry: DeviceTunnelTelemetry): strin
   return parts.join(' · ') || 'No telemetry yet'
 }
 
-export function tunnelFixHintCommand(platform: string | null | undefined): string {
-  if (platform === 'win32') return "Start-ScheduledTask -TaskName 'MoreHelm Open Terminal'"
-  if (platform === 'darwin') return 'launchctl kickstart -k gui/$(id -u)/dev.morehelm.open-terminal'
-  return 'systemctl --user restart morehelm-open-terminal.service'
+export function tunnelFixHintCommand(platform: string | null | undefined): string | null {
+  if (platform === 'win32') {
+    return "Start-ScheduledTask -TaskName 'MoreHelm Open Terminal'; Start-ScheduledTask -TaskName 'MoreHelm Node Tunnel'"
+  }
+  if (platform === 'darwin') {
+    return 'launchctl kickstart -k gui/$(id -u)/dev.morehelm.open-terminal && launchctl kickstart -k gui/$(id -u)/dev.morehelm.node-tunnel'
+  }
+  if (platform === 'linux') {
+    return 'systemctl --user restart morehelm-open-terminal.service morehelm-node-tunnel.service'
+  }
+  return null
 }
 
 export interface DeviceState {
