@@ -130,6 +130,7 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/devices/:id/git/commit', 'Files and git on the caller\'s own device through the device-use gate.'),
   session('POST', '/api/devices/:id/git/pr', 'Files and git on the caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:id/files/content', 'Files and git on the caller\'s own device through the device-use gate.'),
+  session('GET', '/api/devices/:id/files/download', 'Raw binary file download on the caller\'s own device through the device-use gate.'),
 
   // routes/code-tools.ts
   session('PUT', '/api/devices/:id/files/content', 'Files and git on the caller\'s own device through the device-use gate.'),

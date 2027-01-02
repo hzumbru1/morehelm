@@ -65,6 +65,7 @@
  *                                       and both mint and claim are audited.
  */
 import { fileVersion } from '../file-version.js'
+import { registerDeviceFileDownloadRoute } from './device-file-download.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { readdir, realpath } from 'node:fs/promises'
 import { homedir, hostname as osHostname } from 'node:os'
@@ -1610,6 +1611,11 @@ export function registerDeviceRoutes(
       }
     },
   )
+
+  registerDeviceFileDownloadRoute(app, db, {
+    readPathQuery,
+    sendDeviceProxyError,
+  })
 }
 
 /* ------------------------------------------------------------------------- */
