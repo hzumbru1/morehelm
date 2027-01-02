@@ -499,6 +499,40 @@ describe('ScheduledTaskRetryManager & bounded retry integration', () => {
     expect(outcomes[0]?.status).toBe('running')
     expect(startRun).toHaveBeenCalledTimes(2)
 
+    const notices = await db.all<{ id: string }>(
+      "SELECT id FROM notifications WHERE org_id = $1 AND type = 'run_failed'",
+      [fixture.orgId],
+    )
+    expect(notices).toHaveLength(0)
+
+    retries.stop()
+  })
+
+  it('sends only a single run_failed notification when retries are exhausted', async () => {
+    const fixture = await seedFixture(db)
+    await insertDueTask(db, fixture)
+
+    const startRun = vi.fn(async () => {
+      throw new HttpError(503, 'device offline')
+    })
+    const deps: ScheduledTaskDeps = { startRun, runs }
+    const outcomes: ScheduledTaskRetryOutcome[] = []
+    const retries = createScheduledTaskRetryManager(db, deps, {
+      maxRetries: 2,
+      delaysMs: [15, 15],
+      onRetry: (outcome) => outcomes.push(outcome),
+    })
+
+    await fireDueScheduledTasks(db, deps, new Date(), { retries })
+    await waitFor(() => outcomes.length === 2)
+    expect(startRun).toHaveBeenCalledTimes(3)
+
+    const notices = await db.all<{ id: string }>(
+      "SELECT id FROM notifications WHERE org_id = $1 AND type = 'run_failed'",
+      [fixture.orgId],
+    )
+    expect(notices).toHaveLength(1)
+
     retries.stop()
   })
 })

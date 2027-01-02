@@ -328,6 +328,8 @@ export interface FireResult {
 export interface FireScheduledTaskOptions {
   /** 1-based automatic retry attempt number (omitted on the initial fire). */
   retryAttempt?: number
+  /** When true, suppress the owner failure notification if the fire fails with a transient error (retry will notify if exhausted). */
+  suppressTransientFailureNotice?: boolean
 }
 
 /**
@@ -436,6 +438,7 @@ export async function fireScheduledTask(
       return failFire(db, task, kind, firedAt, errorMessage(err), {
         transientError: isTransientScheduledTaskError(err),
         retryAttempt: options?.retryAttempt,
+        suppressTransientFailureNotice: options?.suppressTransientFailureNotice,
       })
     }
   }
@@ -495,7 +498,9 @@ export async function fireScheduledTask(
         ...retryMeta,
       },
     })
-    await notifyFireFailure(db, task, conversation.title, conversation.id, message)
+    if (!(transientError && options?.suppressTransientFailureNotice)) {
+      await notifyFireFailure(db, task, conversation.title, conversation.id, message)
+    }
     const row = await getTaskRun(db, historyId)
     return { run: row!, conversationId: conversation.id, transientError }
   }
@@ -513,35 +518,17 @@ export async function fireScheduledTask(
 }
 
 /** Record a fire that never became a run: history + snapshot + audit + owner notification. */
-async function failFire(
-  db: Db,
-  task: ScheduledTaskRow,
-  kind: ScheduledTaskRunKind,
-  firedAt: string,
-  message: string,
-  options?: { transientError?: boolean; retryAttempt?: number },
-): Promise<FireResult> {
-  const run = await recordFireOutcome(db, task, {
-    firedAt,
-    kind,
-    status: 'failed',
-    error: message,
-    finishedAt: firedAt,
-  })
+async function failFire(db: Db, task: ScheduledTaskRow, kind: ScheduledTaskRunKind, firedAt: string, message: string, options?: { transientError?: boolean; retryAttempt?: number; suppressTransientFailureNotice?: boolean }): Promise<FireResult> {
+  const run = await recordFireOutcome(db, task, { firedAt, kind, status: 'failed', error: message, finishedAt: firedAt })
   await writeAudit(db, {
     orgId: task.org_id,
     actorUserId: task.user_id,
     action: AUDIT_ACTIONS.scheduledTaskFire,
     targetType: 'scheduled_task',
     targetId: task.id,
-    metadata: {
-      kind,
-      outcome: 'failed',
-      error: message,
-      ...(options?.retryAttempt ? { retryAttempt: options.retryAttempt } : {}),
-    },
+    metadata: { kind, outcome: 'failed', error: message, ...(options?.retryAttempt ? { retryAttempt: options.retryAttempt } : {}) },
   })
-  await notifyFireFailure(db, task, task.name, undefined, message)
+  if (!(options?.transientError && options?.suppressTransientFailureNotice)) await notifyFireFailure(db, task, task.name, undefined, message)
   return { run, ...(options?.transientError ? { transientError: true } : {}) }
 }
 
@@ -634,7 +621,7 @@ async function reloadScheduledTaskForRetry(db: Db, taskId: string, orgId: string
 
 /** Create a bounded in-memory retry manager for transient scheduled-task fire failures. */
 export function createScheduledTaskRetryManager(db: Db, deps: ScheduledTaskDeps, options: ScheduledTaskRetryManagerOptions = {}): ScheduledTaskRetryManager {
-  return buildScheduledTaskRetryManager(db, deps, (taskId, orgId, userId) => reloadScheduledTaskForRetry(db, taskId, orgId, userId), fireScheduledTask, options)
+  return buildScheduledTaskRetryManager(db, deps, (taskId, orgId, userId) => reloadScheduledTaskForRetry(db, taskId, orgId, userId), fireScheduledTask, { ...options, notifyFailure: notifyFireFailure })
 }
 
 /* ------------------------------------------------------------------------ */
@@ -684,14 +671,13 @@ export async function fireDueScheduledTasks(
     let status: ScheduledTaskRunStatus = 'failed'
     let retryScheduled = false
     try {
-      const result = await fireScheduledTask(db, deps, task, kind, now)
+      const result = await fireScheduledTask(db, deps, task, kind, now, undefined, { suppressTransientFailureNotice: Boolean(options?.retries) })
       status = result.run.status
       if (options?.retries) {
         if (result.transientError) {
           retryScheduled = options.retries.scheduleRetry(task, kind, 1)
-        } else if (status !== 'skipped') {
-          options.retries.cancelForTask(task.id)
-        }
+          if (!retryScheduled) await notifyFireFailure(db, task, task.name, result.conversationId, result.run.error ?? 'scheduled run failed')
+        } else if (status !== 'skipped') options.retries.cancelForTask(task.id)
       }
     } catch (err) {
       // fireScheduledTask records expected failures itself; an exception
