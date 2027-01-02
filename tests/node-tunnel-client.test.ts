@@ -448,20 +448,23 @@ describe('node-tunnel.mjs pure helpers & callback proxy', () => {
   it('a model server that is slow to start answering is not cut off by the fetch header timeout', async (t) => {
     // Node's own fetch gives up after 300 s without headers, while the hub waits
     // 10 minutes for a model. Shorten fetch's limit so the test doesn't take as long.
-    // On Node 24, undici.globalDispatcher.1 is the Agent; on Node 26+, .2 is the
-    // Agent and .1 is a Dispatcher1Wrapper wrapping it.
+    // Where `.1` is only a Dispatcher1Wrapper (Node 26), the Agent fetch uses
+    // sits at `.2`. Elsewhere `.1` is the Agent, even if `.2` also exists.
     const dispatcherV1 = Symbol.for('undici.globalDispatcher.1')
     const dispatcherV2 = Symbol.for('undici.globalDispatcher.2')
     await fetch('data:,')
-    const globals = globalThis as unknown as Record<symbol, { constructor: new (arg: unknown) => unknown } | undefined>
+    type Dispatcher = { constructor: new (arg: unknown) => never }
+    const globals = globalThis as unknown as Record<symbol, Dispatcher>
     const originalV1 = globals[dispatcherV1]!
     const originalV2 = globals[dispatcherV2]
-    if (originalV2) {
-      const fastAgent = new originalV2.constructor({ headersTimeout: 300, bodyTimeout: 300 })
-      globals[dispatcherV2] = fastAgent as never
-      globals[dispatcherV1] = new originalV1.constructor(fastAgent) as never
+    const wrapped = originalV1.constructor.name === 'Dispatcher1Wrapper'
+    const short = { headersTimeout: 300, bodyTimeout: 300 }
+    if (wrapped) {
+      const agent = new originalV2!.constructor(short)
+      globals[dispatcherV2] = agent
+      globals[dispatcherV1] = new originalV1.constructor(agent)
     } else {
-      globals[dispatcherV1] = new originalV1.constructor({ headersTimeout: 300, bodyTimeout: 300 }) as never
+      globals[dispatcherV1] = new originalV1.constructor(short)
     }
 
     const seen: Array<{ url?: string; auth?: string; body: string }> = []
@@ -487,6 +490,9 @@ describe('node-tunnel.mjs pure helpers & callback proxy', () => {
         break
       }
     }
+    await assert.rejects(fetch(`http://127.0.0.1:${port}/probe`), 'fetch must now give up early')
+    seen.length = 0
+
     const hubSrv = http.createServer()
     const hubWss = new WebSocketServer({ server: hubSrv })
     const frames: Array<Record<string, unknown>> = []
@@ -529,7 +535,7 @@ describe('node-tunnel.mjs pure helpers & callback proxy', () => {
       assert.equal(text, 'data: finally\n\n')
     } finally {
       globals[dispatcherV1] = originalV1
-      if (originalV2) globals[dispatcherV2] = originalV2
+      if (wrapped) globals[dispatcherV2] = originalV2!
       await client.stop()
       for (const c of hubWss.clients) c.terminate()
       hubWss.close()
