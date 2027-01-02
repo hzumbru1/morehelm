@@ -9,7 +9,7 @@ import {
   defaultPairTransport,
   isHttpsTunnelHubUrl,
 } from '../apps/web/src/device-tunnel-commands.ts'
-import { deviceState } from '../apps/web/src/device-state.ts'
+import { deviceState, tunnelFixHintCommand } from '../apps/web/src/device-state.ts'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -172,4 +172,25 @@ test('DeviceTunnelModal, Devices.tsx, PairNodeWizard.tsx, and api.ts meet Task 9
   assert.match(pairSource, /pair-transport/)
   // Review #9: Create pairing code gated on !tunnelNeedsHttps.
   assert.match(pairSource, /disabled=\{minting \|\| !hub \|\| tunnelNeedsHttps\}/)
+})
+
+test('tunnelFixHintCommand restarts the Open Terminal service and guesses nothing for an unknown system', () => {
+  assert.match(tunnelFixHintCommand('win32')!, /MoreHelm Open Terminal/)
+  assert.match(tunnelFixHintCommand('darwin')!, /dev\.morehelm\.open-terminal/)
+  assert.match(tunnelFixHintCommand('linux')!, /morehelm-open-terminal\.service/)
+  assert.equal(tunnelFixHintCommand(null), null)
+  assert.equal(tunnelFixHintCommand(undefined), null)
+  assert.equal(tunnelFixHintCommand('unknown'), null)
+})
+
+test('the restart hint only names services the installers create', () => {
+  // The tunnel runs inside the Open Terminal service; there is no separate one to restart.
+  const installers = ['scripts/install/install.sh', 'scripts/install/install.ps1']
+    .map((file) => readFileSync(resolve(REPO_ROOT, file), 'utf8'))
+    .join('\n')
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    const command = tunnelFixHintCommand(platform)!
+    assert.doesNotMatch(command, /node[- ]tunnel/i, platform)
+  }
+  assert.doesNotMatch(installers, /MoreHelm Node Tunnel|morehelm\.node-tunnel|morehelm-node-tunnel/)
 })
