@@ -3235,11 +3235,24 @@ function Invoke-Install {
                 } catch { }
             }
             try {
-                if ($isTunnelNode) {
-                    $claimBody = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; transport = 'tunnel'; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
-                } else {
-                    $claimBody = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
+                $machineIdPath = Join-Path $etcDir 'machine.id'
+                $machineId = ''
+                if (Test-Path -LiteralPath $machineIdPath) {
+                    $machineId = (Get-Content -LiteralPath $machineIdPath -Raw -ErrorAction SilentlyContinue)
+                    if ($machineId) { $machineId = $machineId.Trim() }
                 }
+                if (-not $machineId) {
+                    # Random on purpose: the hub lets whoever holds it replace this device.
+                    $machineId = [guid]::NewGuid().ToString()
+                    Write-ProtectedTextFile -Path $machineIdPath -Lines @($machineId)
+                }
+                if ($isTunnelNode) {
+                    $claimBody = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; transport = 'tunnel'; sandbox = $sandboxPayload }
+                } else {
+                    $claimBody = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload }
+                }
+                if ($machineId) { $claimBody['machineId'] = $machineId }
+                $claimBody = $claimBody | ConvertTo-Json -Compress -Depth 4
                 $claimParams = @{
                     Method = 'Post'
                     Uri = ($Hub.TrimEnd('/') + '/api/pair/claim')
