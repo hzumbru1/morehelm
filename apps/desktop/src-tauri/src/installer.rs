@@ -23,7 +23,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use url::{Host, Url};
 
-use crate::config::resolve_hub_url;
+use crate::config::{load_config, resolve_hub_url, save_config};
 use crate::local_agent::{
     assert_authorized_caller, build_augmented_path, candidate_bin_dirs, is_loopback_hub,
     is_safe_tailscale_ipv4,
@@ -68,9 +68,10 @@ fn installer_endpoint(platform: InstallerPlatform) -> &'static str {
 /// `exit` only leaves the script called with `&`. Checks whether the hub's
 /// `install.ps1` defines `-AcceptAll` before passing it so a newer desktop app
 /// stays compatible with older hubs.
-const WRAPPER: &str = r#"param([string]$Hub, [string]$PairCode, [string]$Sandbox, [string]$SandboxRoot, [string]$TerminalBind, [switch]$AcceptAll)
+const WRAPPER: &str = r#"param([string]$Hub, [string]$PairCode, [string]$JoinFile, [string]$Sandbox, [string]$SandboxRoot, [string]$TerminalBind, [switch]$AcceptAll)
 $script = Join-Path $PSScriptRoot 'install.ps1'
-$options = @{ Mode = 'node'; Hub = $Hub; PairCode = $PairCode; Sandbox = $Sandbox }
+$options = @{ Mode = 'node'; Hub = $Hub; Sandbox = $Sandbox }
+if ($JoinFile) { $options.JoinFile = $JoinFile } elseif ($PairCode) { $options.PairCode = $PairCode }
 if ($SandboxRoot) { $options.SandboxRoot = $SandboxRoot }
 if ($TerminalBind) { $options.TerminalBind = $TerminalBind }
 $scriptCmd = Get-Command -Name $script -ErrorAction SilentlyContinue
@@ -101,10 +102,25 @@ fn is_pair_code(code: &str) -> bool {
         })
 }
 
+#[derive(Debug, Clone, Copy)]
+enum InstallCredential<'a> {
+    PairCode(&'a str),
+    JoinFile(&'a Path),
+}
+
 fn windows_installer_args(
     script: &Path,
     hub: &Url,
     code: &str,
+    folder: Option<&Path>,
+) -> Vec<OsString> {
+    windows_installer_args_with_credential(script, hub, InstallCredential::PairCode(code), folder)
+}
+
+fn windows_installer_args_with_credential(
+    script: &Path,
+    hub: &Url,
+    credential: InstallCredential<'_>,
     folder: Option<&Path>,
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
@@ -112,9 +128,17 @@ fn windows_installer_args(
         .to_vec();
     args.push(script.into());
     let origin = hub.as_str().trim_end_matches('/');
-    args.extend(
-        ["-Hub", origin, "-PairCode", code, "-AcceptAll", "-Sandbox"].map(OsString::from),
-    );
+    args.extend(["-Hub", origin].map(OsString::from));
+    match credential {
+        InstallCredential::PairCode(code) => {
+            args.extend(["-PairCode", code].map(OsString::from));
+        }
+        InstallCredential::JoinFile(path) => {
+            args.push("-JoinFile".into());
+            args.push(path.into());
+        }
+    }
+    args.extend(["-AcceptAll", "-Sandbox"].map(OsString::from));
     match folder {
         Some(folder) => args.extend(["workspace".into(), "-SandboxRoot".into(), folder.into()]),
         None => args.push("none".into()),
@@ -133,21 +157,36 @@ fn macos_installer_args(
     folder: Option<&Path>,
     sandbox_network: &str,
 ) -> Vec<OsString> {
+    macos_installer_args_with_credential(
+        script,
+        hub,
+        InstallCredential::PairCode(code),
+        folder,
+        sandbox_network,
+    )
+}
+
+fn macos_installer_args_with_credential(
+    script: &Path,
+    hub: &Url,
+    credential: InstallCredential<'_>,
+    folder: Option<&Path>,
+    sandbox_network: &str,
+) -> Vec<OsString> {
     let mut args = Vec::new();
     args.push(script.into());
     let origin = hub.as_str().trim_end_matches('/');
-    args.extend(
-        [
-            "--mode",
-            "node",
-            "--hub",
-            origin,
-            "--pair-code",
-            code,
-            "--sandbox",
-        ]
-        .map(OsString::from),
-    );
+    args.extend(["--mode", "node", "--hub", origin].map(OsString::from));
+    match credential {
+        InstallCredential::PairCode(code) => {
+            args.extend(["--pair-code", code].map(OsString::from));
+        }
+        InstallCredential::JoinFile(path) => {
+            args.push("--join-file".into());
+            args.push(path.into());
+        }
+    }
+    args.push("--sandbox".into());
     match folder {
         Some(folder) => args.extend([
             OsString::from("workspace"),
@@ -244,7 +283,7 @@ fn confirmation_message(platform: InstallerPlatform, hub: &Url, folder: Option<&
 }
 
 fn sanitize_installer_log_line(line: &str) -> String {
-    if line.contains("morehelm-pair:") {
+    if line.contains("morehelm-pair:") || line.contains("mhe_") {
         return "[pairing string redacted]".to_string();
     }
     line.to_string()
@@ -305,7 +344,7 @@ fn launch_windows_installer(
     dir: &Path,
     script: &[u8],
     hub: &Url,
-    pair_code: &str,
+    credential: InstallCredential<'_>,
     folder: Option<&Path>,
 ) -> Result<(), String> {
     let save = |e: std::io::Error| format!("cannot save the installer: {e}");
@@ -315,7 +354,7 @@ fn launch_windows_installer(
     write_private_file(&wrapper, WRAPPER.as_bytes()).map_err(save)?;
 
     let mut command = Command::new(powershell_path());
-    command.args(windows_installer_args(&wrapper, hub, pair_code, folder));
+    command.args(windows_installer_args_with_credential(&wrapper, hub, credential, folder));
     // PowerShell 7's module path breaks Windows PowerShell 5.1.
     command.env_remove("PSModulePath");
     #[cfg(windows)]
@@ -335,7 +374,7 @@ fn launch_macos_installer(
     dir: &Path,
     script: &[u8],
     hub: &Url,
-    pair_code: &str,
+    credential: InstallCredential<'_>,
     folder: Option<&Path>,
     sandbox_network: &str,
     guard: InstallingGuard,
@@ -356,10 +395,10 @@ fn launch_macos_installer(
     let (reader, writer) = std::io::pipe().map_err(fail)?;
     let mut command = Command::new("/bin/bash");
     command
-        .args(macos_installer_args(
+        .args(macos_installer_args_with_credential(
             &script_path,
             hub,
-            pair_code,
+            credential,
             folder,
             sandbox_network,
         ))
@@ -428,19 +467,61 @@ pub async fn install_local_agent(
     sandbox_network: Option<String>,
 ) -> Result<bool, String> {
     assert_authorized_caller(&app, &window)?;
-    let Some(platform) = current_platform() else {
-        return Err("This setup only runs on Windows and macOS.".to_string());
-    };
     if !is_pair_code(&pair_code) {
         return Err("The pairing code is not valid.".to_string());
     }
+    let hub = resolve_hub_url(&app).ok_or("The app has no MoreHelm address yet.")?;
+    run_installer_with_credential(
+        app,
+        hub,
+        InstallCredential::PairCode(&pair_code),
+        sandbox_mode,
+        sandbox_network,
+    )
+    .await
+}
+
+pub(crate) async fn run_join_file_installer(
+    app: AppHandle,
+    hub: Url,
+    join_file_path: PathBuf,
+    sandbox_mode: String,
+    sandbox_network: Option<String>,
+) -> Result<bool, String> {
+    run_installer_with_credential(
+        app,
+        hub,
+        InstallCredential::JoinFile(&join_file_path),
+        sandbox_mode,
+        sandbox_network,
+    )
+    .await
+}
+
+/// Point the app at a join file's hub, once its installer is running.
+fn adopt_hub(app: &AppHandle, hub: &Url) -> Result<(), String> {
+    let mut cfg = load_config(app);
+    cfg.hub_url = Some(hub.to_string());
+    save_config(app, &cfg)?;
+    crate::local_agent::grant_hub_local_agent_capability(app, hub)
+}
+
+async fn run_installer_with_credential(
+    app: AppHandle,
+    hub: Url,
+    credential: InstallCredential<'_>,
+    sandbox_mode: String,
+    sandbox_network: Option<String>,
+) -> Result<bool, String> {
+    let Some(platform) = current_platform() else {
+        return Err("This setup only runs on Windows and macOS.".to_string());
+    };
     let limit_to_folder = match sandbox_mode.as_str() {
         "workspace" => true,
         "none" => false,
         _ => return Err("Unknown access choice.".to_string()),
     };
     let resolved_network = normalize_sandbox_network(platform, sandbox_network.as_deref())?;
-    let hub = resolve_hub_url(&app).ok_or("The app has no MoreHelm address yet.")?;
     if !is_allowed_hub(&hub) {
         return Err(
             "Setup from the app needs a MoreHelm address that starts with https://, or one on this computer or your Tailscale network. Run the setup command instead."
@@ -496,7 +577,7 @@ pub async fn install_local_agent(
 
     match platform {
         InstallerPlatform::Windows => {
-            launch_windows_installer(&dir, &script, &hub, &pair_code, folder.as_deref())?;
+            launch_windows_installer(&dir, &script, &hub, credential, folder.as_deref())?;
         }
         InstallerPlatform::MacOs => {
             let guard = macos_guard.expect("macos guard acquired above");
@@ -505,12 +586,15 @@ pub async fn install_local_agent(
                 &dir,
                 &script,
                 &hub,
-                &pair_code,
+                credential,
                 folder.as_deref(),
                 resolved_network,
                 guard,
             )?;
         }
+    }
+    if matches!(credential, InstallCredential::JoinFile(_)) {
+        adopt_hub(&app, &hub)?;
     }
     Ok(true)
 }
@@ -745,5 +829,43 @@ mod tests {
         assert!(combined.contains("backend=seatbelt"), "{combined}");
         assert!(combined.contains("work dir"), "{combined}");
         assert!(combined.contains("/api/pair/claim"), "{combined}");
+    }
+
+    #[test]
+    fn join_file_installer_args_pass_join_file_without_pair_code_and_redact_keys() {
+        let hub = url("https://hub.example.com/");
+        let join_path = PathBuf::from("/tmp/morehelm-join.json");
+
+        let win_args: Vec<String> = windows_installer_args_with_credential(
+            Path::new("run.ps1"),
+            &hub,
+            InstallCredential::JoinFile(&join_path),
+            None,
+        )
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+        assert!(win_args.contains(&"-JoinFile".to_string()));
+        assert!(win_args.contains(&"/tmp/morehelm-join.json".to_string()));
+        assert!(!win_args.contains(&"-PairCode".to_string()));
+
+        let mac_args: Vec<String> = macos_installer_args_with_credential(
+            Path::new("install.sh"),
+            &hub,
+            InstallCredential::JoinFile(&join_path),
+            None,
+            "none",
+        )
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+        assert!(mac_args.contains(&"--join-file".to_string()));
+        assert!(mac_args.contains(&"/tmp/morehelm-join.json".to_string()));
+        assert!(!mac_args.contains(&"--pair-code".to_string()));
+
+        assert_eq!(
+            sanitize_installer_log_line("enrollmentKey=mhe_secretvalue1234567890"),
+            "[pairing string redacted]"
+        );
     }
 }
