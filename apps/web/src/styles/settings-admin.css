@@ -3494,3 +3494,7 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
+
+.enrollment-keys {
+  margin-top: var(--space-3);
+}

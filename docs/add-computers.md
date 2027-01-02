@@ -118,8 +118,8 @@ decides what the installed service runs.
 ## Add several machines with one key
 
 A **pairing code** joins one machine and lasts 10 minutes. An **enrollment key**
-joins several. For now it is an API; the Devices panel and the join file follow
-([#161](https://github.com/hzumbru1/morehelm/issues/161)).
+joins several. In **Devices**, open **Add several computers with one key**, create a
+key and choose **Download join file**. The same actions are available as an API:
 
 | Call | What it does |
 |---|---|
