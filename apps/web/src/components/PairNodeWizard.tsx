@@ -343,28 +343,10 @@ export function PairNodeWizard({
 
   const accessFields = (
     <>
-      <Field
-        label="Connection"
-        htmlFor="pair-transport"
-        hint={
-          transport === 'tunnel'
-            ? 'Computer connects out over HTTPS — no client VPN or inbound firewall rules.'
-            : 'Hub connects directly to the computer over Tailscale or LAN.'
-        }
-      >
-        <Select
-          id="pair-transport"
-          value={transport}
-          onChange={(event) => setTransport(event.target.value as NodePairTransport)}
-        >
-          <option value="tunnel">Outbound Tunnel (HTTPS / Cloudflare — no VPN or firewall)</option>
-          <option value="direct">Direct (Tailscale or LAN)</option>
-        </Select>
-      </Field>
       {tunnelNeedsHttps ? (
         <Banner tone="warn">
           Outbound Tunnel requires an <code>https://</code> hub address (such as Cloudflare Tunnel).
-          Enter your HTTPS hub URL or switch to Direct.
+          Enter your HTTPS hub URL or switch to Direct in Advanced.
         </Banner>
       ) : null}
       <AgentFolderField
@@ -380,6 +362,24 @@ export function PairNodeWizard({
       <details className="disclosure">
         <summary>Advanced</summary>
         <div className="stack">
+          <Field
+            label="Connection"
+            htmlFor="pair-transport"
+            hint={
+              transport === 'tunnel'
+                ? 'Computer connects out over HTTPS — no client VPN or inbound firewall rules.'
+                : 'Hub connects directly to the computer over Tailscale or LAN.'
+            }
+          >
+            <Select
+              id="pair-transport"
+              value={transport}
+              onChange={(event) => setTransport(event.target.value as NodePairTransport)}
+            >
+              <option value="tunnel">Outbound Tunnel (HTTPS / Cloudflare — no VPN or firewall)</option>
+              <option value="direct">Direct (Tailscale or LAN)</option>
+            </Select>
+          </Field>
           {transport === 'tunnel' ? (
             <Switch
               label="Hub is behind Cloudflare Access"
