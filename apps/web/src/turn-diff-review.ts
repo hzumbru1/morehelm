@@ -30,7 +30,8 @@ export function isSafeRepoRelativePath(raw: string): boolean {
   if (raw.startsWith('/') || raw.startsWith('-') || raw.startsWith(':') || raw.includes('\\')) return false
   if (/^[A-Za-z]:/.test(raw)) return false
   const segments = raw.split('/')
-  if (segments[0] === '.git') return false
+  // Submodules nest `.git`, and macOS and Windows ignore letter case.
+  if (segments.some((seg) => seg.toLowerCase() === '.git')) return false
   return segments.every((seg) => seg !== '' && seg !== '.' && seg !== '..')
 }
 

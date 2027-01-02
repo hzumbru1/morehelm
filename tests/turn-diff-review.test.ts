@@ -49,3 +49,10 @@ test('TurnDiffReviewBar uses typed UI primitives, safe deduping, and dismissible
   assert.match(src, /dismissible=\{!effectiveBusy\}/)
   assert.doesNotMatch(src, /modal-backdrop|role="dialog"/)
 })
+
+test('git internals are refused at any depth and in any letter case', () => {
+  for (const path of ['sub/.git/config', '.GIT/config', 'a/b/.Git/hooks/pre-commit']) {
+    assert.equal(isSafeRepoRelativePath(path), false, path)
+  }
+  assert.equal(isSafeRepoRelativePath('src/.gitignore'), true)
+})
