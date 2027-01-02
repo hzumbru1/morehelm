@@ -505,3 +505,15 @@ session):
 Standard browser and PWA flows remain unaffected; the hub and SPA additions
 are strictly scoped to `?quick=1` Quick Entry, `/api/account/pending-screenshot`,
 and the optional public update feed (`GET /updates/*`).
+
+## Sign in with your browser
+
+The app's sign-in screen has **Sign in with your browser**. It opens your normal
+browser at the hub, so existing sessions, passkeys from your identity provider
+and password managers work. After you confirm there (check that both show the
+same short code), a `morehelm://auth` link returns to the app.
+
+The link carries a one-time code that lasts 2 minutes and only works with a
+secret the app keeps in memory, so a copied link is useless. If the app was
+closed in between, start again. Signing in inside the app window still works.
+

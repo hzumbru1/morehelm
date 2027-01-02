@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-start-browser-signin"
+description = "Enables the start_browser_signin command without any pre-configured scope."
+commands.allow = ["start_browser_signin"]
+
+[[permission]]
+identifier = "deny-start-browser-signin"
+description = "Denies the start_browser_signin command without any pre-configured scope."
+commands.deny = ["start_browser_signin"]

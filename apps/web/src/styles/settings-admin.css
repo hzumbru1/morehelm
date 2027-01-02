@@ -3498,3 +3498,7 @@
 .enrollment-keys {
   margin-top: var(--space-3);
 }
+
+.desktop-browser-signin {
+  margin-top: var(--space-3);
+}

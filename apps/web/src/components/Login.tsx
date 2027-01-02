@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { DesktopBrowserSignin } from './DesktopSignin.js'
 import type { FormEvent } from 'react'
 import type { SessionUser } from '@morehelm/shared'
 import {
@@ -544,6 +545,8 @@ export function Login({ onAuthenticated, sessionNotice = '' }: LoginProps) {
                 </a>
               </>
             ) : null}
+
+            <DesktopBrowserSignin />
 
             <p className="muted small auth-footnote">
               {!registrationEnabled

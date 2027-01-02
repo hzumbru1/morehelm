@@ -12,6 +12,7 @@
 
 mod config;
 mod deep_link;
+mod signin;
 mod hub_url;
 mod installer;
 mod local_agent;
@@ -140,6 +141,8 @@ fn main() {
             None,
         ))
         .plugin(tauri_plugin_opener::init())
+        // Registers `morehelm://` on Windows and Linux; the link arrives through argv.
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -163,6 +166,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             session::get_desktop_status,
             session::set_hub_url,
+            signin::start_browser_signin,
             session::desktop_login,
             session::desktop_logout,
             session::continue_without_sign_in,

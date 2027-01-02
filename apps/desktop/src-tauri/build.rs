@@ -4,6 +4,7 @@ fn main() {
         "set_hub_url",
         "desktop_login",
         "desktop_logout",
+        "start_browser_signin",
         "continue_without_sign_in",
         "open_popout_window",
         "open_hub_setup",

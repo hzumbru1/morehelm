@@ -2469,6 +2469,17 @@ async function main() {
     await page.waitFor(`!!document.querySelector('textarea')`, 'quick entry window')
     await auditView(page, '40-quick-entry-light', results)
 
+    // Desktop sign-in confirm, in the signed-in browser (#162)
+    const signinChallenge = 'Ab3-_'.repeat(9).slice(0, 43)
+    for (const [label, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844], ['duo', 466, 678]]) {
+      await page.setViewport(width, height, label !== 'desktop')
+      await page.send('Page.navigate', { url: `${baseUrl}/?desktop_signin=${signinChallenge}` })
+      await page.waitFor(`document.body?.textContent.includes('Sign in the Desktop app?')`, `desktop sign-in confirm ${label}`)
+      await page.sleep(300)
+      await auditView(page, `42-desktop-signin-confirm-${label}`, results)
+      await page.clickText('[role="dialog"] button', 'Cancel')
+    }
+
     // OLED Login screen (unauthenticated)
     console.log('\n=== OLED Login & Closed-Registration Login 1440x900 ===')
     await page.setViewport(1440, 900, false)
@@ -2489,6 +2500,19 @@ async function main() {
       throw new Error(`Expected exactly 1 "Sign in" button when registration is closed, found ${signInBtnCount}`)
     }
     await auditView(page, '41-login-closed-registration-desktop', results)
+
+    // The same screen inside the desktop shell offers browser sign-in.
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `window.__TAURI_INTERNALS__ = { invoke: async (cmd) => (cmd === 'start_browser_signin' ? '${'Ab3-_'.repeat(9).slice(0, 43)}' : null) }`,
+    })
+    for (const [label, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844]]) {
+      await page.setViewport(width, height, label !== 'desktop')
+      await page.send('Page.navigate', { url: baseUrl })
+      await page.waitFor(`document.body?.textContent.includes('Sign in with your browser')`, `desktop shell login ${label}`)
+      await page.clickText('button', 'Sign in with your browser')
+      await page.waitFor(`document.body?.textContent.includes('Check that it shows the code')`, `desktop shell match code ${label}`)
+      await auditView(page, `43-login-desktop-shell-${label}`, results)
+    }
 
     // Summary
     const totalIssues = results.reduce((sum, r) => sum + r.issues.length, 0)

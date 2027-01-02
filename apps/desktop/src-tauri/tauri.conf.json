@@ -61,6 +61,7 @@
   },
   "identifier": "dev.morehelm.desktop",
   "plugins": {
+    "deep-link": { "desktop": { "schemes": ["morehelm"] } },
     "updater": {
       "active": true,
       "dangerousInsecureTransportProtocol": true,
