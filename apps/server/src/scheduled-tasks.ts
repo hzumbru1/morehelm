@@ -14,8 +14,9 @@
  * - the failure paths a fire can hit before a run exists (device gone or
  *   unhealthy, quota exhausted, bound conversation deleted): the fire is
  *   recorded `failed` with the reason and the owner is notified through
- *   the normal `run_failed` notification — never a silent drop, and no
- *   automatic retry;
+ *   the normal `run_failed` notification — never a silent drop; transient
+ *   failures (offline/unreachable device, 429/5xx, network timeout) may be
+ *   retried via {@link createScheduledTaskRetryManager} up to a small cap;
  * - the no-overlap guard: a task whose previous run is still in flight
  *   is `skipped`, never run concurrently with itself;
  * - outcome reconciliation: a fire's history row starts as `running` and
@@ -53,7 +54,27 @@ import {
   type ConversationRow,
 } from './routes/conversations.js'
 import { storedApprovalMode } from './sandbox-policy.js'
+import {
+  buildScheduledTaskRetryManager,
+  isTransientScheduledTaskError,
+  resolveScheduledTasksIntervalMs,
+  startSchedulerLoop,
+  type ScheduledTaskRetryManager,
+  type ScheduledTaskRetryManagerOptions,
+} from './scheduled-tasks-retry.js'
 import { randomBytes } from 'node:crypto'
+
+export {
+  DEFAULT_SCHEDULED_TASK_MAX_RETRIES,
+  DEFAULT_SCHEDULED_TASK_RETRY_DELAYS_MS,
+  DEFAULT_SCHEDULED_TASKS_INTERVAL_MS,
+  SCHEDULED_TASKS_INTERVAL_MS_ENV,
+  isTransientScheduledTaskError,
+  resolveScheduledTasksIntervalMs,
+  type ScheduledTaskRetryManager,
+  type ScheduledTaskRetryManagerOptions,
+  type ScheduledTaskRetryOutcome,
+} from './scheduled-tasks-retry.js'
 
 /** Longest task name (the fresh conversation takes it as its title). */
 export const MAX_TASK_NAME_LENGTH = 200
@@ -299,6 +320,14 @@ export interface ScheduledTaskDeps {
 export interface FireResult {
   run: ScheduledTaskRun
   conversationId?: string
+  /** True when the fire failed with a transient error eligible for a bounded automatic retry. */
+  transientError?: boolean
+}
+
+/** Optional per-fire metadata passed by the retry manager. */
+export interface FireScheduledTaskOptions {
+  /** 1-based automatic retry attempt number (omitted on the initial fire). */
+  retryAttempt?: number
 }
 
 /**
@@ -317,8 +346,10 @@ export async function fireScheduledTask(
   now: Date = new Date(),
   /** Webhook body: outside data, only ever appended to the prompt inside a fence. */
   payload?: string,
+  options?: FireScheduledTaskOptions,
 ): Promise<FireResult> {
   const firedAt = now.toISOString()
+  const retryMeta = options?.retryAttempt ? { retryAttempt: options.retryAttempt } : {}
 
   // Defense in depth: never run a scheduled task after its owner has been
   // removed from the org (otherwise it would keep consuming org quota and
@@ -402,7 +433,10 @@ export async function fireScheduledTask(
       conversation = await findConversationRow(db, task.org_id, created.id)
       if (!conversation) throw new Error('the new conversation could not be reloaded')
     } catch (err) {
-      return failFire(db, task, kind, firedAt, errorMessage(err))
+      return failFire(db, task, kind, firedAt, errorMessage(err), {
+        transientError: isTransientScheduledTaskError(err),
+        retryAttempt: options?.retryAttempt,
+      })
     }
   }
 
@@ -437,6 +471,7 @@ export async function fireScheduledTask(
     })
   } catch (err) {
     const message = errorMessage(err)
+    const transientError = isTransientScheduledTaskError(err)
     await db.run(
       'UPDATE scheduled_task_runs SET status = $1, error = $2, finished_at = $3 WHERE id = $4',
       ['failed', message, nowIso(), historyId],
@@ -452,11 +487,17 @@ export async function fireScheduledTask(
       action: AUDIT_ACTIONS.scheduledTaskFire,
       targetType: 'scheduled_task',
       targetId: task.id,
-      metadata: { kind, outcome: 'failed', conversationId: conversation.id, error: message },
+      metadata: {
+        kind,
+        outcome: 'failed',
+        conversationId: conversation.id,
+        error: message,
+        ...retryMeta,
+      },
     })
     await notifyFireFailure(db, task, conversation.title, conversation.id, message)
     const row = await getTaskRun(db, historyId)
-    return { run: row!, conversationId: conversation.id }
+    return { run: row!, conversationId: conversation.id, transientError }
   }
 
   await writeAudit(db, {
@@ -465,7 +506,7 @@ export async function fireScheduledTask(
     action: AUDIT_ACTIONS.scheduledTaskFire,
     targetType: 'scheduled_task',
     targetId: task.id,
-    metadata: { kind, outcome: 'started', conversationId: conversation.id },
+    metadata: { kind, outcome: 'started', conversationId: conversation.id, ...retryMeta },
   })
   const row = await getTaskRun(db, historyId)
   return { run: row!, conversationId: conversation.id }
@@ -478,6 +519,7 @@ async function failFire(
   kind: ScheduledTaskRunKind,
   firedAt: string,
   message: string,
+  options?: { transientError?: boolean; retryAttempt?: number },
 ): Promise<FireResult> {
   const run = await recordFireOutcome(db, task, {
     firedAt,
@@ -492,10 +534,15 @@ async function failFire(
     action: AUDIT_ACTIONS.scheduledTaskFire,
     targetType: 'scheduled_task',
     targetId: task.id,
-    metadata: { kind, outcome: 'failed', error: message },
+    metadata: {
+      kind,
+      outcome: 'failed',
+      error: message,
+      ...(options?.retryAttempt ? { retryAttempt: options.retryAttempt } : {}),
+    },
   })
   await notifyFireFailure(db, task, task.name, undefined, message)
-  return { run }
+  return { run, ...(options?.transientError ? { transientError: true } : {}) }
 }
 
 /** Insert a terminal history row and snapshot it onto the task. */
@@ -581,6 +628,15 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
+async function reloadScheduledTaskForRetry(db: Db, taskId: string, orgId: string, userId: string): Promise<ScheduledTaskRow | null> {
+  return (await db.get<ScheduledTaskRow>(`SELECT ${SCHEDULED_TASK_SELECT} FROM scheduled_tasks WHERE id = $1 AND org_id = $2 AND user_id = $3`, [taskId, orgId, userId])) ?? null
+}
+
+/** Create a bounded in-memory retry manager for transient scheduled-task fire failures. */
+export function createScheduledTaskRetryManager(db: Db, deps: ScheduledTaskDeps, options: ScheduledTaskRetryManagerOptions = {}): ScheduledTaskRetryManager {
+  return buildScheduledTaskRetryManager(db, deps, (taskId, orgId, userId) => reloadScheduledTaskForRetry(db, taskId, orgId, userId), fireScheduledTask, options)
+}
+
 /* ------------------------------------------------------------------------ */
 /* Due sweep + scheduler                                                     */
 /* ------------------------------------------------------------------------ */
@@ -590,6 +646,14 @@ export interface DueSweepResult {
   taskId: string
   kind: ScheduledTaskRunKind
   status: ScheduledTaskRunStatus
+  /** True when a transient failure caused a bounded retry to be scheduled. */
+  retryScheduled?: boolean
+}
+
+/** Optional controls for {@link fireDueScheduledTasks}. */
+export interface FireDueScheduledTasksOptions {
+  /** Optional retry manager to schedule bounded retries on transient fire failures. */
+  retries?: ScheduledTaskRetryManager
 }
 
 /**
@@ -603,6 +667,7 @@ export async function fireDueScheduledTasks(
   db: Db,
   deps: ScheduledTaskDeps,
   now: Date = new Date(),
+  options?: FireDueScheduledTasksOptions,
 ): Promise<DueSweepResult[]> {
   await reconcileScheduledTaskRuns(db, { runs: deps.runs })
   const nowIsoValue = now.toISOString()
@@ -617,9 +682,17 @@ export async function fireDueScheduledTasks(
     const lateness = now.getTime() - Date.parse(task.next_run_at!)
     const kind: ScheduledTaskRunKind = lateness > CATCH_UP_THRESHOLD_MS ? 'catch_up' : 'scheduled'
     let status: ScheduledTaskRunStatus = 'failed'
+    let retryScheduled = false
     try {
       const result = await fireScheduledTask(db, deps, task, kind, now)
       status = result.run.status
+      if (options?.retries) {
+        if (result.transientError) {
+          retryScheduled = options.retries.scheduleRetry(task, kind, 1)
+        } else if (status !== 'skipped') {
+          options.retries.cancelForTask(task.id)
+        }
+      }
     } catch (err) {
       // fireScheduledTask records expected failures itself; an exception
       // here is a bug or a database problem — log it into the task's
@@ -635,7 +708,7 @@ export async function fireDueScheduledTasks(
         /* the database is the problem; nothing more can be recorded */
       }
     }
-    results.push({ taskId: task.id, kind, status })
+    results.push({ taskId: task.id, kind, status, ...(retryScheduled ? { retryScheduled: true } : {}) })
     const next = task.run_once === 1 ? null : nextRunAfter(task.cron, task.timezone, now)
     await db.run('UPDATE scheduled_tasks SET next_run_at = $1, enabled = $2, updated_at = $3 WHERE id = $4', [
       next ? next.toISOString() : null,
@@ -647,12 +720,6 @@ export async function fireDueScheduledTasks(
   return results
 }
 
-/** Environment variable controlling the scheduler tick interval, in ms. */
-export const SCHEDULED_TASKS_INTERVAL_MS_ENV = 'SCHEDULED_TASKS_INTERVAL_MS'
-
-/** Default tick: every 30 s (fire times have minute granularity). */
-export const DEFAULT_SCHEDULED_TASKS_INTERVAL_MS = 30_000
-
 /** Options for {@link startScheduledTaskScheduler}. */
 export interface ScheduledTaskSchedulerOptions {
   /** Tick interval in ms (default: 30 s, or `SCHEDULED_TASKS_INTERVAL_MS`). `<= 0` disables. */
@@ -661,70 +728,19 @@ export interface ScheduledTaskSchedulerOptions {
   onSweep?: (results: DueSweepResult[]) => void
   /** Environment read for the interval variable (default: `process.env`). */
   env?: NodeJS.ProcessEnv
+  /** Shared retry manager (when omitted, the scheduler owns an internal one stopped on `stop()`). */
+  retries?: ScheduledTaskRetryManager
+  /** Retry policy used when creating the scheduler's internal retry manager. */
+  retryPolicy?: ScheduledTaskRetryManagerOptions
 }
 
 /**
  * Start the scheduled-task scheduler (see docs/scheduled-tasks.md).
- *
- * A simple interval loop in the audit-retention scheduler's shape: ticks
- * never overlap (a slow sweep delays the next tick instead of piling
- * up), the timer is unref'd, and the returned stop function is
- * idempotent. A sweep runs once shortly after start as well as on every
- * tick, so a hub that was down across a fire time catches up at boot
- * rather than waiting a full interval. Start this only where the run
- * machinery lives (buildApp, when enabled): test apps that never enable
- * it must not start a timer per instance.
+ * Non-overlapping unref'd interval + boot catch-up timer; returned stop is idempotent.
  */
-export function startScheduledTaskScheduler(
-  db: Db,
-  deps: ScheduledTaskDeps,
-  options: ScheduledTaskSchedulerOptions = {},
-): () => void {
+export function startScheduledTaskScheduler(db: Db, deps: ScheduledTaskDeps, options: ScheduledTaskSchedulerOptions = {}): () => void {
   const intervalMs = resolveScheduledTasksIntervalMs(options)
   if (intervalMs <= 0) return () => undefined
-
-  let running = false
-  let stopped = false
-  const sweep = async () => {
-    if (stopped || running) return
-    running = true
-    try {
-      const results = await fireDueScheduledTasks(db, deps)
-      if (results.length > 0) options.onSweep?.(results)
-    } catch (err) {
-      console.error('[scheduled-tasks] sweep failed:', err)
-    } finally {
-      running = false
-    }
-  }
-  const timer = setInterval(() => void sweep(), intervalMs)
-  if (typeof (timer as unknown as { unref?: unknown }).unref === 'function') {
-    ;(timer as unknown as { unref: () => void }).unref()
-  }
-  // Catch up promptly after boot instead of waiting a full tick.
-  const bootTimer = setTimeout(() => void sweep(), 1000)
-  if (typeof (bootTimer as unknown as { unref?: unknown }).unref === 'function') {
-    ;(bootTimer as unknown as { unref: () => void }).unref()
-  }
-
-  return () => {
-    stopped = true
-    clearInterval(timer)
-    clearTimeout(bootTimer)
-  }
-}
-
-/** Resolve the tick interval: explicit option, then env, then the default. */
-export function resolveScheduledTasksIntervalMs(
-  options: Pick<ScheduledTaskSchedulerOptions, 'intervalMs' | 'env'> = {},
-): number {
-  if (typeof options.intervalMs === 'number' && Number.isFinite(options.intervalMs)) {
-    return Math.floor(options.intervalMs)
-  }
-  const raw = (options.env ?? process.env)[SCHEDULED_TASKS_INTERVAL_MS_ENV]?.trim()
-  if (raw) {
-    const parsed = Number.parseInt(raw, 10)
-    if (Number.isFinite(parsed)) return parsed
-  }
-  return DEFAULT_SCHEDULED_TASKS_INTERVAL_MS
+  const retries = options.retries ?? createScheduledTaskRetryManager(db, deps, options.retryPolicy)
+  return startSchedulerLoop(intervalMs, () => fireDueScheduledTasks(db, deps, new Date(), { retries }), options.onSweep, () => retries.stop())
 }
