@@ -17,6 +17,7 @@ mod hub_url;
 mod installer;
 mod local_agent;
 mod local_setup;
+mod macos_permissions;
 mod menu;
 mod notify;
 mod quick_entry;
