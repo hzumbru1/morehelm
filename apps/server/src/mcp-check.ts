@@ -115,9 +115,19 @@ function buildWindowsMcpLauncher(
   ]
   const script = [
     "$ErrorActionPreference = 'Stop'",
+    INVOKE_NATIVE_PS,
     '$c = [string]$env:MH_MCP_CMD',
     `$a = @(${argRefs})`,
     ...cleanups,
+    '$escaped = [System.Management.Automation.WildcardPattern]::Escape($c)',
+    '$candidates = @(Get-Command -Name $escaped -CommandType Application -ErrorAction SilentlyContinue)',
+    '$exe = $candidates | Where-Object { $_.Source -match "\\.(exe|com)$" } | Select-Object -First 1',
+    'if ($exe) { exit (Invoke-Native $exe.Source $a) }',
+    '$batch = $candidates | Where-Object { $_.Source -match "\\.(cmd|bat)$" } | Select-Object -First 1',
+    'if ($batch) {',
+    `  foreach ($arg in $a) { if ($arg -match '[\\r\\n&|<>^%"\`!]') { throw "Unsupported shell metacharacter in Windows .cmd/.bat MCP argument" } }`,
+    '  exit (Invoke-Native $batch.Source $a)',
+    '}',
     '& $c @a',
     'exit $LASTEXITCODE',
   ].join('\n')

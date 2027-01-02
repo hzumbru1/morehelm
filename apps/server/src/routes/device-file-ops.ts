@@ -12,6 +12,17 @@ import {
   type DeviceAccessRow,
 } from '../device-access.js'
 import {
+  assertSafeUnsandboxedRecursiveDelete,
+  buildMkdirCommand,
+  buildRecursiveDeleteCommand,
+  buildRenameCommand,
+  buildSandboxDirResolveCommand,
+  buildSandboxTargetCheckCommand,
+  buildSymlinkCheckCommand,
+  isCanonicalInsideRoot,
+  normalizeCanonicalPath,
+} from '../device/file-ops-shell.js'
+import {
   deleteOpenTerminalFile,
   listOpenTerminalFiles,
   parseOpenTerminalConfig,
@@ -19,6 +30,7 @@ import {
   uploadOpenTerminalFile,
   type OpenTerminalConfig,
 } from '../device/open-terminal.js'
+import { detectOpenTerminalIsWindows } from '../device/remote-scan.js'
 import { enforceUserRateLimit } from '../rate-limit.js'
 import { effectiveDeviceSandboxMode } from '../sandbox-policy.js'
 import {
@@ -152,22 +164,23 @@ async function resolveDirectoryInSandbox(
   config: OpenTerminalConfig,
   device: DeviceAccessRow,
   dirPath: string,
+  isWindows: boolean,
 ): Promise<{ realRoot: string; realDir: string }> {
   const root = requireSandboxRoot(device)
   const run = await runOpenTerminalCommand(
     config,
-    'realpath -- "$MH_ROOT" "$MH_DIR"',
+    buildSandboxDirResolveCommand(isWindows),
     { MH_ROOT: root, MH_DIR: dirPath },
     10,
   )
   const [rawRoot, rawDir] = run.output.split(/\r?\n/)
-  const realRoot = rawRoot?.trim().replace(/\/+$/, '') || ''
-  const realDir = rawDir?.trim().replace(/\/+$/, '') || ''
+  const realRoot = normalizeCanonicalPath(rawRoot ?? '', isWindows)
+  const realDir = normalizeCanonicalPath(rawDir ?? '', isWindows)
   if (
     run.exitCode !== 0 ||
     !realRoot ||
     !realDir ||
-    (realDir !== realRoot && !realDir.startsWith(`${realRoot}/`))
+    !isCanonicalInsideRoot(realDir, realRoot, isWindows)
   ) {
     throw new ForbiddenError("the path is outside this device's sandbox folder")
   }
@@ -185,32 +198,40 @@ async function resolveExistingTargetInSandbox(
   config: OpenTerminalConfig,
   device: DeviceAccessRow,
   targetPath: string,
+  isWindows: boolean,
 ): Promise<string> {
-  const api = pathApi(targetPath)
+  const api = isWindows ? win32 : pathApi(targetPath)
   const parent = api.dirname(targetPath)
   const base = api.basename(targetPath)
   if (!base || base === '.' || base === '..') {
     throw new BadRequestError('path must name an item inside a directory')
   }
-  const { realRoot, realDir: realParent } = await resolveDirectoryInSandbox(config, device, parent)
-  const resolved = posix.join(realParent, base)
-  if (resolved === realRoot || !resolved.startsWith(`${realRoot}/`)) {
+  const { realRoot, realDir: realParent } = await resolveDirectoryInSandbox(config, device, parent, isWindows)
+  const resolved = api.join(realParent, base)
+  if (
+    (isWindows ? resolved.toLowerCase() === realRoot.toLowerCase() : resolved === realRoot) ||
+    !isCanonicalInsideRoot(resolved, realRoot, isWindows)
+  ) {
     throw new ForbiddenError("the path is outside this device's sandbox folder")
   }
   // If the target is not a symlink itself, verify its canonical path also stays inside root.
   const check = await runOpenTerminalCommand(
     config,
-    'if [ -L "$MH_TARGET" ]; then printf "%s\\n" "$MH_TARGET"; else realpath -- "$MH_TARGET"; fi',
+    buildSandboxTargetCheckCommand(isWindows),
     { MH_TARGET: resolved },
     10,
   )
-  const realTarget = check.output.split(/\r?\n/)[0]?.trim().replace(/\/+$/, '') || ''
+  const realTarget = normalizeCanonicalPath(check.output.split(/\r?\n/)[0] ?? '', isWindows)
   if (check.exitCode !== 0 || !realTarget) {
     throw new NotFoundError('path not found')
   }
-  if (realTarget === realRoot || !realTarget.startsWith(`${realRoot}/`)) {
+  if (
+    (isWindows ? realTarget.toLowerCase() === realRoot.toLowerCase() : realTarget === realRoot) ||
+    !isCanonicalInsideRoot(realTarget, realRoot, isWindows)
+  ) {
     throw new ForbiddenError("the path is outside this device's sandbox folder")
   }
+  if (hasDotGitSegment(realTarget)) throw new ForbiddenError("items inside .git can't be modified here")
   return resolved
 }
 
@@ -244,17 +265,22 @@ export function registerDeviceFileOpsRoutes(
 
         let targetDir = directory
         if (effectiveDeviceSandboxMode(device) === 'workspace') {
-          const { realDir } = await resolveDirectoryInSandbox(config, device, directory)
+          const isWindows = await detectOpenTerminalIsWindows(config)
+          const { realDir } = await resolveDirectoryInSandbox(config, device, directory, isWindows)
           targetDir = realDir
           // Refuse overwriting a symlink at the destination so uploads cannot escape the sandbox.
+          const symApi = isWindows ? win32 : pathApi(targetDir)
           const symCheck = await runOpenTerminalCommand(
             config,
-            'if [ -L "$MH_TARGET" ]; then exit 18; fi',
-            { MH_TARGET: posix.join(targetDir, filename) },
+            buildSymlinkCheckCommand(isWindows),
+            { MH_TARGET: symApi.join(targetDir, filename) },
             10,
           )
           if (symCheck.exitCode === 18) {
             throw new ForbiddenError("cannot overwrite a symbolic link inside a sandboxed workspace")
+          }
+          if (symCheck.exitCode !== 0) {
+            throw new ForbiddenError('could not verify destination safety inside sandboxed workspace')
           }
         }
         const api = pathApi(targetDir)
@@ -299,17 +325,18 @@ export function registerDeviceFileOpsRoutes(
         const directory = validateAbsoluteDevicePath(body.directory, 'directory')
         const name = validateEntryName(body.name, 'folder name')
 
+        const isWindows = await detectOpenTerminalIsWindows(config)
         let targetDir = directory
         if (effectiveDeviceSandboxMode(device) === 'workspace') {
-          const { realDir } = await resolveDirectoryInSandbox(config, device, directory)
+          const { realDir } = await resolveDirectoryInSandbox(config, device, directory, isWindows)
           targetDir = realDir
         }
-        const api = pathApi(targetDir)
+        const api = isWindows ? win32 : pathApi(targetDir)
         const targetPath = api.join(targetDir, name)
 
         const run = await runOpenTerminalCommand(
           config,
-          'if [ -e "$MH_TARGET" ] || [ -L "$MH_TARGET" ]; then exit 17; fi; mkdir -- "$MH_TARGET"',
+          buildMkdirCommand(isWindows),
           { MH_TARGET: targetPath },
           10,
         )
@@ -356,11 +383,12 @@ export function registerDeviceFileOpsRoutes(
         }
         const newName = validateEntryName(body.newName, 'new name')
 
+        const isWindows = await detectOpenTerminalIsWindows(config)
         let sourcePath = normalizedSource
         if (effectiveDeviceSandboxMode(device) === 'workspace') {
-          sourcePath = await resolveExistingTargetInSandbox(config, device, normalizedSource)
+          sourcePath = await resolveExistingTargetInSandbox(config, device, normalizedSource, isWindows)
         }
-        const api = pathApi(sourcePath)
+        const api = isWindows ? win32 : pathApi(sourcePath)
         const destPath = api.join(api.dirname(sourcePath), newName)
         if (destPath === sourcePath) {
           throw new BadRequestError('new name must differ from current name')
@@ -368,7 +396,7 @@ export function registerDeviceFileOpsRoutes(
 
         const run = await runOpenTerminalCommand(
           config,
-          'if [ ! -e "$MH_SRC" ] && [ ! -L "$MH_SRC" ]; then exit 44; fi; if [ -e "$MH_DST" ] || [ -L "$MH_DST" ]; then exit 17; fi; mv -- "$MH_SRC" "$MH_DST"',
+          buildRenameCommand(isWindows),
           { MH_SRC: sourcePath, MH_DST: destPath },
           10,
         )
@@ -414,21 +442,19 @@ export function registerDeviceFileOpsRoutes(
         }
         const recursive = request.query?.recursive === '1' || request.query?.recursive === 'true'
 
+        const needsShell = effectiveDeviceSandboxMode(device) === 'workspace' || recursive
+        const isWindows = needsShell ? await detectOpenTerminalIsWindows(config) : false
         let targetPath = normalizedTarget
         if (effectiveDeviceSandboxMode(device) === 'workspace') {
-          targetPath = await resolveExistingTargetInSandbox(config, device, normalizedTarget)
+          targetPath = await resolveExistingTargetInSandbox(config, device, normalizedTarget, isWindows)
         } else if (recursive) {
-          // Guard against accidental top-level system directory wipes when unsandboxed.
-          const depth = targetPath.split(/[\\/]/).filter(Boolean).length
-          if (depth < 2) {
-            throw new ForbiddenError('refusing to recursively delete a top-level directory')
-          }
+          assertSafeUnsandboxedRecursiveDelete(targetPath, isWindows)
         }
 
         if (recursive) {
           const run = await runOpenTerminalCommand(
             config,
-            'if [ ! -e "$MH_TARGET" ] && [ ! -L "$MH_TARGET" ]; then exit 44; fi; rm -rf -- "$MH_TARGET"',
+            buildRecursiveDeleteCommand(isWindows),
             { MH_TARGET: targetPath },
             15,
           )

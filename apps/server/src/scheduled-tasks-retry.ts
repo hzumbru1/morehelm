@@ -209,12 +209,20 @@ function resolveRetryDelayMs(attempt: number, delaysMs: readonly number[]): numb
  * at most one retry is tracked per task at a time, and in-flight retries check
  * cancellation/generation state before chaining a subsequent attempt.
  */
+export type NotifyScheduledTaskFailureFn = (
+  db: Db,
+  task: ScheduledTaskRow,
+  conversationTitle: string,
+  conversationId: string | undefined,
+  message: string,
+) => Promise<void>
+
 export function buildScheduledTaskRetryManager(
   db: Db,
   deps: ScheduledTaskDeps,
   loadTask: LoadScheduledTaskFn,
   fireTask: FireScheduledTaskFn,
-  options: ScheduledTaskRetryManagerOptions = {},
+  options: ScheduledTaskRetryManagerOptions & { notifyFailure?: NotifyScheduledTaskFailureFn } = {},
 ): ScheduledTaskRetryManager {
   const maxRetries =
     typeof options.maxRetries === 'number' && Number.isFinite(options.maxRetries)
@@ -245,6 +253,7 @@ export function buildScheduledTaskRetryManager(
       }
       const result = await fireTask(db, deps, freshTask, entry.kind, nowFn(), payload, {
         retryAttempt: entry.attempt,
+        suppressTransientFailureNotice: entry.attempt < maxRetries,
       })
       if (entries.get(entry.taskId) === entry) entries.delete(entry.taskId)
       const transientError = Boolean(result.transientError)
@@ -255,6 +264,7 @@ export function buildScheduledTaskRetryManager(
         status: result.run.status,
         transientError,
       })
+      let chained = false
       if (
         !stopped &&
         !entry.cancelled &&
@@ -262,11 +272,29 @@ export function buildScheduledTaskRetryManager(
         transientError &&
         entry.attempt < maxRetries
       ) {
-        scheduleRetry(freshTask, entry.kind, entry.attempt + 1, payload)
+        chained = scheduleRetry(freshTask, entry.kind, entry.attempt + 1, payload)
+      }
+      if (transientError && entry.attempt < maxRetries && !chained && options.notifyFailure) {
+        await options.notifyFailure(
+          db,
+          freshTask,
+          freshTask.name,
+          result.conversationId,
+          result.run.error ?? 'scheduled run failed',
+        )
       }
     } catch (err) {
       if (entries.get(entry.taskId) === entry) entries.delete(entry.taskId)
       console.error('[scheduled-tasks] retry failed:', err)
+      if (options.notifyFailure) {
+        await options.notifyFailure(
+          db,
+          { id: entry.taskId, org_id: entry.orgId, user_id: entry.userId, name: entry.taskId, device_id: '' } as ScheduledTaskRow,
+          entry.taskId,
+          undefined,
+          err instanceof Error ? err.message : String(err),
+        )
+      }
     }
   }
 
