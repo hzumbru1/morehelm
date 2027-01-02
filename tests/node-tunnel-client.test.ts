@@ -448,11 +448,21 @@ describe('node-tunnel.mjs pure helpers & callback proxy', () => {
   it('a model server that is slow to start answering is not cut off by the fetch header timeout', async (t) => {
     // Node's own fetch gives up after 300 s without headers, while the hub waits
     // 10 minutes for a model. Shorten fetch's limit so the test doesn't take as long.
-    const dispatcher = Symbol.for('undici.globalDispatcher.1')
+    // On Node 24, undici.globalDispatcher.1 is the Agent; on Node 26+, .2 is the
+    // Agent and .1 is a Dispatcher1Wrapper wrapping it.
+    const dispatcherV1 = Symbol.for('undici.globalDispatcher.1')
+    const dispatcherV2 = Symbol.for('undici.globalDispatcher.2')
     await fetch('data:,')
-    const globals = globalThis as unknown as Record<symbol, { constructor: new (o: object) => unknown }>
-    const original = globals[dispatcher]!
-    globals[dispatcher] = new original.constructor({ headersTimeout: 300, bodyTimeout: 300 }) as never
+    const globals = globalThis as unknown as Record<symbol, { constructor: new (arg: unknown) => unknown } | undefined>
+    const originalV1 = globals[dispatcherV1]!
+    const originalV2 = globals[dispatcherV2]
+    if (originalV2) {
+      const fastAgent = new originalV2.constructor({ headersTimeout: 300, bodyTimeout: 300 })
+      globals[dispatcherV2] = fastAgent as never
+      globals[dispatcherV1] = new originalV1.constructor(fastAgent) as never
+    } else {
+      globals[dispatcherV1] = new originalV1.constructor({ headersTimeout: 300, bodyTimeout: 300 }) as never
+    }
 
     const seen: Array<{ url?: string; auth?: string; body: string }> = []
     const model = http.createServer((req, res) => {
@@ -518,7 +528,8 @@ describe('node-tunnel.mjs pure helpers & callback proxy', () => {
         .join('')
       assert.equal(text, 'data: finally\n\n')
     } finally {
-      globals[dispatcher] = original
+      globals[dispatcherV1] = originalV1
+      if (originalV2) globals[dispatcherV2] = originalV2
       await client.stop()
       for (const c of hubWss.clients) c.terminate()
       hubWss.close()
