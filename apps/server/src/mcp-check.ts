@@ -13,6 +13,8 @@ import {
   sendOpenTerminalInput,
   type OpenTerminalConfig,
 } from './device/open-terminal.js'
+import { powerShellCommandArgs, powerShellCommandLine } from './device/powershell.js'
+import { detectOpenTerminalIsWindows } from './device/remote-scan.js'
 import type { McpServerDefinition } from './mcp.js'
 import { ssrfSafeFetch, type DnsLookupFn } from './ssrf.js'
 
@@ -96,9 +98,78 @@ function lineConnection(io: {
   }
 }
 
-/** shortcut: POSIX quoting, so a Windows device needs a PowerShell form before it can check commands. */
 function shellCommand(argv: readonly string[]): string {
   return argv.map((word) => `'${word.replaceAll("'", `'\\''`)}'`).join(' ')
+}
+
+function buildWindowsMcpLauncher(
+  argv: readonly string[],
+  env: Record<string, string>,
+): { script: string; env: Record<string, string> } {
+  const [cmd = '', ...rest] = argv
+  const argVars = rest.map((arg, i) => [`MH_MCP_A${i}`, arg] as const)
+  const argRefs = rest.map((_, i) => `[string]$env:MH_MCP_A${i}`).join(', ')
+  const cleanups = [
+    'Remove-Item Env:MH_MCP_CMD -ErrorAction SilentlyContinue',
+    ...rest.map((_, i) => `Remove-Item Env:MH_MCP_A${i} -ErrorAction SilentlyContinue`),
+  ]
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '$c = [string]$env:MH_MCP_CMD',
+    `$a = @(${argRefs})`,
+    ...cleanups,
+    '& $c @a',
+    'exit $LASTEXITCODE',
+  ].join('\n')
+  return {
+    script,
+    env: {
+      ...env,
+      MH_MCP_CMD: cmd,
+      ...Object.fromEntries(argVars),
+    },
+  }
+}
+
+export function buildDeviceMcpCommand(
+  argv: readonly string[],
+  env: Record<string, string>,
+  isWindows: boolean,
+): { command: string; env: Record<string, string> } {
+  if (!isWindows) {
+    return { command: shellCommand(argv), env }
+  }
+  const launcher = buildWindowsMcpLauncher(argv, env)
+  return { command: powerShellCommandLine(launcher.script), env: launcher.env }
+}
+
+export function buildDeviceMcpPostCommand(isWindows: boolean): string {
+  if (!isWindows) {
+    return `printf '%s' "$MOREHELM_HEADERS" | curl -sS -g -i -m ${HTTP_SECONDS} -H @- --data-binary "$MOREHELM_BODY" "$MOREHELM_URL"`
+  }
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    `$env:MOREHELM_HEADERS | & curl.exe -sS -g -i -m ${HTTP_SECONDS} -H '@-' --data-binary ([string]$env:MOREHELM_BODY) ([string]$env:MOREHELM_URL)`,
+    'exit $LASTEXITCODE',
+  ].join('\n')
+  return powerShellCommandLine(script)
+}
+
+export function resolveHubSpawn(
+  command: readonly string[],
+  env: Record<string, string>,
+  platform: NodeJS.Platform = process.platform,
+): { bin: string; args: string[]; env: Record<string, string> } {
+  const [bin = '', ...args] = command
+  if (platform !== 'win32' || /\.(?:exe|com)$/i.test(bin)) {
+    return { bin, args, env }
+  }
+  const launcher = buildWindowsMcpLauncher(command, env)
+  return {
+    bin: 'powershell.exe',
+    args: powerShellCommandArgs(launcher.script),
+    env: launcher.env,
+  }
 }
 
 async function deviceCommand(
@@ -106,8 +177,11 @@ async function deviceCommand(
   command: readonly string[],
   env: Record<string, string>,
   deadline: number,
+  isWindows: boolean,
 ): Promise<Connection> {
-  const started = await runOpenTerminalCommand(config, shellCommand(command), env, 0)
+  if (command.length === 0) throw new CheckFailed('No command configured.')
+  const built = buildDeviceMcpCommand(command, env, isWindows)
+  const started = await runOpenTerminalCommand(config, built.command, built.env, 0)
   let offset = started.nextOffset
   let early = started.output
   return lineConnection(
@@ -131,12 +205,14 @@ function hubCommand(
   env: Record<string, string>,
   deadline: number,
 ): Connection {
+  if (command.length === 0) throw new CheckFailed('No command configured.')
   // The allowlisted environment keeps the hub's own secrets out of the child.
-  // shortcut: no shell, so `npx.cmd` on a Windows hub reports "not found".
-  const child = spawn(command[0]!, command.slice(1), {
+  const target = resolveHubSpawn(command, env)
+  const child = spawn(target.bin, target.args, {
     cwd: tmpdir(),
-    env: { ...buildLocalTerminalEnv(), ...env },
+    env: { ...buildLocalTerminalEnv(), ...target.env },
     detached: process.platform !== 'win32',
+    shell: false,
     stdio: 'pipe',
   })
   let pending = ''
@@ -267,11 +343,11 @@ function hubPost(url: string, allowPrivate: boolean, lookup?: DnsLookupFn): Post
 }
 
 /** `curl` on the device. Headers go in on stdin so a token is never in the process list. */
-function devicePost(config: OpenTerminalConfig, url: string): Post {
+function devicePost(config: OpenTerminalConfig, url: string, isWindows: boolean): Post {
   return async (body, headers) => {
     const result = await runOpenTerminalCommand(
       config,
-      `printf '%s' "$MOREHELM_HEADERS" | curl -sS -g -i -m ${HTTP_SECONDS} -H @- --data-binary "$MOREHELM_BODY" "$MOREHELM_URL"`,
+      buildDeviceMcpPostCommand(isWindows),
       {
         MOREHELM_URL: url,
         MOREHELM_BODY: body,
@@ -341,17 +417,18 @@ export async function checkMcpServer(
   const deadline = Date.now() + timeoutMs
   let connection: Connection | null = null
   try {
+    const isWindows = 'device' in where ? await detectOpenTerminalIsWindows(where.device) : false
     if (definition.type === 'remote') {
       const url = definition.url ?? ''
       connection = httpConnection(
-        'device' in where ? devicePost(where.device, url) : hubPost(url, where.allowPrivate, where.lookup),
+        'device' in where ? devicePost(where.device, url, isWindows) : hubPost(url, where.allowPrivate, where.lookup),
         definition.headers,
       )
     } else {
       const command = definition.command ?? []
       connection =
         'device' in where
-          ? await deviceCommand(where.device, command, definition.environment, deadline)
+          ? await deviceCommand(where.device, command, definition.environment, deadline, isWindows)
           : hubCommand(command, definition.environment, deadline)
     }
     return { ok: true, tools: await listTools(connection) }

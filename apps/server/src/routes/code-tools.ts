@@ -14,6 +14,8 @@ import {
   writeOpenTerminalFile,
   type OpenTerminalConfig,
 } from '../device/open-terminal.js'
+import { powerShellCommandLine } from '../device/powershell.js'
+import { detectOpenTerminalIsWindows } from '../device/remote-scan.js'
 import { fileVersion } from '../file-version.js'
 import {
   assertCheckoutIdle,
@@ -216,6 +218,52 @@ async function requireWritableDevice(db: Db, request: FastifyRequest) {
   return { session, device }
 }
 
+const WINDOWS_RESOLVE_REAL_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  'function Resolve-Real([string]$p) {',
+  '  $full = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $p).ProviderPath)',
+  '  for ($hop = 0; $hop -lt 32; $hop++) {',
+  '    $root = [System.IO.Path]::GetPathRoot($full)',
+  '    $rest = $full.Substring($root.Length)',
+  '    $cur = $root',
+  '    $changed = $false',
+  "    foreach ($seg in ($rest -split '[\\\\/]+')) {",
+  '      if (-not $seg) { continue }',
+  '      $cur = Join-Path $cur $seg',
+  '      $item = Get-Item -LiteralPath $cur -Force',
+  "      if ($item.LinkType -and $item.LinkType -ne 'HardLink' -and $item.Target) {",
+  '        $t = if ($item.Target -is [array]) { $item.Target[0] } else { [string]$item.Target }',
+  '        $base = Split-Path -Parent $cur',
+  '        $resolvedTarget = if ([System.IO.Path]::IsPathRooted($t)) { $t } else { Join-Path $base $t }',
+  "        $tail = $full.Substring($cur.Length).TrimStart('\\', '/')",
+  '        $full = [System.IO.Path]::GetFullPath($(if ($tail) { Join-Path $resolvedTarget $tail } else { $resolvedTarget }))',
+  '        $changed = $true',
+  '        break',
+  '      }',
+  '    }',
+  '    if (-not $changed) { return $full }',
+  '  }',
+  "  throw 'Too many symlink hops'",
+  '}',
+  '[Console]::Out.WriteLine((Resolve-Real $env:MH_ROOT))',
+  '[Console]::Out.WriteLine((Resolve-Real $env:MH_FILE))',
+].join('\n')
+
+export function buildInsideWorkspaceCommand(isWindows: boolean): string {
+  return isWindows ? powerShellCommandLine(WINDOWS_RESOLVE_REAL_SCRIPT) : 'realpath "$MH_ROOT" "$MH_FILE"'
+}
+
+export function isRealPathInsideSandbox(realRoot: string, realPath: string, isWindows: boolean): boolean {
+  if (!realRoot || !realPath) return false
+  if (isWindows) {
+    const normRoot = realRoot.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+    const normPath = realPath.replace(/\//g, '\\').toLowerCase()
+    if (!normRoot || !normPath) return false
+    return normPath.startsWith(`${normRoot}\\`)
+  }
+  return realPath.startsWith(realRoot.replace(/\/+$/, '') + '/')
+}
+
 /** The real path of `path`, refused unless it lands inside the sandbox folder once symlinks are followed. */
 async function insideWorkspace(
   db: Db,
@@ -230,10 +278,18 @@ async function insideWorkspace(
   )
   const root = row?.sandbox_workspace_root?.trim()
   if (!root) throw new ForbiddenError("this device's sandbox has no folder set, so nothing can be saved")
-  // shortcut: needs `realpath`, so a sandboxed Windows device refuses every save.
-  const run = await runOpenTerminalCommand(config, 'realpath "$MH_ROOT" "$MH_FILE"', { MH_ROOT: root, MH_FILE: path }, 10)
+  const isWindows =
+    (await detectOpenTerminalIsWindows(config)) ||
+    /^[A-Za-z]:[\\/]/.test(root) ||
+    /^[A-Za-z]:[\\/]/.test(path)
+  const run = await runOpenTerminalCommand(
+    config,
+    buildInsideWorkspaceCommand(isWindows),
+    { MH_ROOT: root, MH_FILE: path },
+    10,
+  )
   const [realRoot, real] = run.output.split(/\r?\n/)
-  if (run.exitCode !== 0 || !realRoot || !real || !real.startsWith(realRoot.replace(/\/$/, '') + '/')) {
+  if (run.exitCode !== 0 || !realRoot || !real || !isRealPathInsideSandbox(realRoot, real, isWindows)) {
     throw new ForbiddenError("the file is outside this device's sandbox folder")
   }
   return real

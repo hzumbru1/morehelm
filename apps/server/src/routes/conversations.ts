@@ -51,6 +51,7 @@ import {
   type OpenTerminalConfig,
   OpenTerminalRequestError,
 } from '../device/open-terminal.js'
+import { detectOpenTerminalIsWindows } from '../device/remote-scan.js'
 import { addWorktree, listing, openTerminalGitHost, removeWorktree } from '../device/git-worktree.js'
 import { localGitHost } from '../device/git-local.js'
 import { isMockHarnessEnabled, MOCK_HARNESS_DISABLED } from '../harness.js'
@@ -1565,7 +1566,14 @@ export function registerConversationRoutes(
           approve: command.command,
         })
       }
-      return reply.send({ input: terminalInput(row.cwd, command.command) })
+      let isWindows = false
+      if (device.kind === 'open-terminal') {
+        const otConfig = parseOpenTerminalConfig(device.config_json)
+        if (otConfig) isWindows = await detectOpenTerminalIsWindows(otConfig)
+      } else if (device.kind === 'local') {
+        isWindows = process.platform === 'win32'
+      }
+      return reply.send({ input: terminalInput(row.cwd, command.command, { isWindows }) })
     } catch (err) {
       return sendError(reply, err)
     }

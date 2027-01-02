@@ -122,6 +122,10 @@ describe('checking from a connected computer', () => {
           res.writeHead(200, { 'content-type': 'application/json' })
           res.end(JSON.stringify({ id: 'p1', status, output: data.map((d) => ({ type: 'output', data: d })), next_offset: 0 }))
         }
+        if (at.pathname === '/files/list') {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          return void res.end(JSON.stringify({ dir: '/home/user', entries: [] }))
+        }
         if (req.method === 'DELETE') return void res.writeHead(200).end('{}')
         if (at.pathname === '/execute/p1/input') {
           const { input } = JSON.parse(body) as { input: string }
