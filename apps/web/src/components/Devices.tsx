@@ -39,6 +39,7 @@ import {
   WHOLE_COMPUTER,
 } from './PairNodeWizard.js'
 import { EnrollmentKeys } from './EnrollmentKeys.js'
+import { HubWorkspaceCard } from './HubWorkspaceCard.js'
 import {
   Banner,
   Button,
@@ -1318,6 +1319,7 @@ export function Devices({
           devices shared with this workspace.
         </p>
       )}
+      <HubWorkspaceCard />
       <DeviceTunnelModal
         device={tunnelModal?.device ?? null}
         mode={tunnelModal?.mode ?? 'enable'}
