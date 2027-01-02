@@ -25,7 +25,7 @@ import {
   type AcpSessionPoolKey,
   type PoolableAcpSession,
 } from '../src/harness.js'
-import { isChatAllowlistEligibleTool } from '../src/routes/chat.js'
+import { isChatAllowlistEligibleTool } from '../src/routes/chat-tool-approval.js'
 import { createTestDb } from './helpers/db.js'
 
 interface FakeSession extends PoolableAcpSession {

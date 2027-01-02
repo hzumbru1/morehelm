@@ -30,7 +30,7 @@ import { MOCK_PERMISSION_ID } from '../src/acp/mock.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 import { createRichArtifact, getArtifactBlob, storeArtifactBlob } from '../src/rich-artifacts.js'
 import { CAD_WRITE_RATE_LIMIT_MAX, resetCadWriteRateLimits } from '../src/routes/artifacts.js'
-import { hasCadPromptIntent } from '../src/routes/chat.js'
+import { hasCadPromptIntent } from '../src/routes/chat-prompt.js'
 import { createTestDb } from './helpers/db.js'
 
 interface TestUser {
