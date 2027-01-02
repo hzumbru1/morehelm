@@ -19,6 +19,8 @@ use crate::updater::check_for_updates_interactive;
 /// so the ids are too.
 pub const CHECK_FOR_UPDATES_MENU_ID: &str = "app-menu-check-updates";
 pub const SCREENSHOT_MENU_ID: &str = "app-menu-screenshot";
+#[cfg(target_os = "macos")]
+pub const MACOS_PERMISSIONS_MENU_ID: &str = "app-menu-macos-permissions";
 
 /// Build the menu bar: Tauri's default menu plus *Check for Updates…*
 /// directly after *About*.
@@ -71,6 +73,17 @@ pub fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         let position = if submenu.items()?.is_empty() { 0 } else { 1 };
         submenu.insert(&item, position)?;
         submenu.insert(&screenshot_item, position + 1)?;
+        #[cfg(target_os = "macos")]
+        {
+            let permissions_item = MenuItem::with_id(
+                app,
+                MACOS_PERMISSIONS_MENU_ID,
+                "macOS Permissions…",
+                true,
+                None::<&str>,
+            )?;
+            submenu.insert(&permissions_item, position + 2)?;
+        }
     }
     Ok(menu)
 }
@@ -93,6 +106,10 @@ pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         }
         SCREENSHOT_MENU_ID => {
             crate::screenshot::capture_and_send(app);
+        }
+        #[cfg(target_os = "macos")]
+        MACOS_PERMISSIONS_MENU_ID => {
+            crate::macos_permissions::open_permissions_interactive(app);
         }
         _ => {}
     }

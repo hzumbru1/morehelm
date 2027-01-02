@@ -27,6 +27,8 @@ fn main() {
         "prepare_offline_speech_model",
         "set_active_runs_count",
         "list_wsl_distros",
+        "get_macos_permissions_status",
+        "request_macos_permission",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app_manifest))
         .expect("failed to run tauri-build");

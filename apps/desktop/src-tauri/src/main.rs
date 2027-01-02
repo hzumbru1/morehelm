@@ -17,6 +17,7 @@ mod hub_url;
 mod installer;
 mod local_agent;
 mod local_setup;
+mod macos_permissions;
 mod menu;
 mod notify;
 mod quick_entry;
@@ -191,6 +192,8 @@ fn main() {
             speech::prepare_offline_speech_model,
             set_active_runs_count,
             wsl::list_wsl_distros,
+            macos_permissions::get_macos_permissions_status,
+            macos_permissions::request_macos_permission,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
