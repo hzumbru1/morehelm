@@ -348,3 +348,8 @@ device Edit/Delete still requires the workspace owner/admin role.
   `403` for them.
 - A plain **member** sees neither Settings nor Audit; they can still add
   devices, open Help and use their chats, terminals and linked apps.
+
+In the Desktop app (Windows and macOS), choose **Join with morehelm-join.json…**
+on the setup screen. It asks which folder agents may use unless you tick
+whole-computer access, shows the hub address, and switches the app to that hub
+only after you confirm. The app never picks up a join file on its own.

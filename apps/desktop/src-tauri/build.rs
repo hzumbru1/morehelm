@@ -27,6 +27,8 @@ fn main() {
         "prepare_offline_speech_model",
         "set_active_runs_count",
         "list_wsl_distros",
+        "pick_join_file",
+        "install_local_agent_from_join_file",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app_manifest))
         .expect("failed to run tauri-build");

@@ -233,6 +233,8 @@
         font-size: 13px;
         margin-top: 8px;
       }
+      .join-file-check { display: flex; gap: 8px; align-items: flex-start; }
+      .join-file-check input { width: auto; min-height: 0; margin: 2px 0 0; flex: none; }
     </style>
   </head>
   <body>
@@ -313,6 +315,21 @@
         </p>
         <button id="check-hub" class="hidden" type="button">Check address</button>
         <button id="use-anyway" class="link hidden" type="button">Use this address anyway</button>
+        <button id="pick-join-file" class="link" type="button">Join with morehelm-join.json…</button>
+        <div id="join-file-card" class="local-agent-card hidden" aria-live="polite">
+          <div class="local-agent-head">
+            <span class="local-agent-title">Join file ready</span>
+            <span class="local-agent-pill ok">morehelm-join.json</span>
+          </div>
+          <p id="join-file-meta" class="local-agent-meta"></p>
+          <label class="note join-file-check">
+            <input id="join-file-whole" type="checkbox" />
+            Let agents use this whole computer, not just one folder I choose
+          </label>
+          <button id="install-from-join-file" class="local-agent-btn" type="button">
+            Join this computer using join file
+          </button>
+        </div>
         <button id="connect-back" class="link hidden" type="button">Back</button>
       </div>
 

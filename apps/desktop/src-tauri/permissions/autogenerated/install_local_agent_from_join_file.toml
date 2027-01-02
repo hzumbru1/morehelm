@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-install-local-agent-from-join-file"
+description = "Enables the install_local_agent_from_join_file command without any pre-configured scope."
+commands.allow = ["install_local_agent_from_join_file"]
+
+[[permission]]
+identifier = "deny-install-local-agent-from-join-file"
+description = "Denies the install_local_agent_from_join_file command without any pre-configured scope."
+commands.deny = ["install_local_agent_from_join_file"]

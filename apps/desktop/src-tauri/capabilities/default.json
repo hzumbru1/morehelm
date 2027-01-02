@@ -26,7 +26,9 @@
     "allow-transcribe-offline-audio",
     "allow-prepare-offline-speech-model",
     "allow-set-active-runs-count",
-    "allow-list-wsl-distros"
+    "allow-list-wsl-distros",
+    "allow-pick-join-file",
+    "allow-install-local-agent-from-join-file"
   ],
   "windows": ["main"]
 }
