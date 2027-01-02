@@ -420,31 +420,20 @@ whatever PyPI serves newest.
 
 ## Uninstall
 
+Use the unified uninstaller to remove the **Node service only** (`node`), the **Desktop app only** (`app`), or **both together** (`all`). By default it preserves `~/.morehelm` data/keys; pass `--purge` (`-Purge`) to delete data directories too, and `--include-hub` (`-IncludeHub`) if you also want to remove a local Hub server service. You can also choose **Uninstall** directly from the Desktop app menu bar.
+
 ```sh
-# macOS
-launchctl bootout gui/$(id -u)/dev.morehelm.server 2>/dev/null || true
-launchctl bootout gui/$(id -u)/dev.morehelm.open-terminal 2>/dev/null || true
-rm -f ~/Library/LaunchAgents/dev.morehelm.server.plist \
-      ~/Library/LaunchAgents/dev.morehelm.open-terminal.plist
-
-# Linux
-systemctl --user disable --now morehelm-server.service morehelm-open-terminal.service 2>/dev/null || true
-systemctl --user daemon-reload
-rm -f ~/.config/systemd/user/morehelm-server.service \
-      ~/.config/systemd/user/morehelm-open-terminal.service
-
-# remove the prefix (deletes database, hub secrets, API key and backups; export securely first)
-rm -rf ~/.morehelm
+# macOS / Linux (interactive prompt if --scope is omitted)
+./scripts/install/uninstall.sh --scope node            # Node service only (keeps ~/.morehelm)
+./scripts/install/uninstall.sh --scope app             # Desktop app only
+./scripts/install/uninstall.sh --scope all --purge     # Both Node service and Desktop app + data
 ```
 
 ```powershell
-# Windows (no administrator needed)
-Stop-ScheduledTask -TaskName 'MoreHelm Server' -ErrorAction SilentlyContinue
-Stop-ScheduledTask -TaskName 'MoreHelm Open Terminal' -ErrorAction SilentlyContinue
-Unregister-ScheduledTask -TaskName 'MoreHelm Server' -Confirm:$false -ErrorAction SilentlyContinue
-Unregister-ScheduledTask -TaskName 'MoreHelm Open Terminal' -Confirm:$false -ErrorAction SilentlyContinue
-# remove the prefix (deletes database, hub secrets, API key and backups; export securely first)
-Remove-Item -LiteralPath "$env:USERPROFILE\.morehelm" -Recurse -Force
+# Windows (elevates via UAC only if an admin-owned Scheduled Task requires it)
+.\scripts\install\uninstall.ps1 -Scope node            # Node service only (keeps ~/.morehelm)
+.\scripts\install\uninstall.ps1 -Scope app             # Desktop app only
+.\scripts\install\uninstall.ps1 -Scope all -Purge      # Both Node service and Desktop app + data
 ```
 
 ## Security notes

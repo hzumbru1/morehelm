@@ -28,6 +28,7 @@ mod screenshot;
 mod session;
 mod speech;
 mod tray;
+mod uninstall;
 mod updater;
 mod wsl;
 
