@@ -228,6 +228,25 @@ pub fn normalize_windows_absolute_coord(pos: f64, screen_size: i32) -> i32 {
     ((clamped * 65_535.0) / max_idx).round() as i32
 }
 
+/// One thing to press when typing on Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keystroke {
+    Virtual(u16),
+    Unicode(u16),
+}
+
+/// Many apps ignore a newline or tab sent as a character, so press Enter and Tab.
+pub fn windows_keystrokes(text: &str) -> Vec<Keystroke> {
+    text.replace("\r\n", "\n")
+        .encode_utf16()
+        .map(|unit| match unit {
+            0x0A | 0x0D => Keystroke::Virtual(0x0D),
+            0x09 => Keystroke::Virtual(0x09),
+            other => Keystroke::Unicode(other),
+        })
+        .collect()
+}
+
 pub fn query_capabilities() -> NativeDesktopCapabilities {
     #[cfg(target_os = "macos")]
     {
@@ -444,7 +463,8 @@ mod platform {
 #[cfg(target_os = "windows")]
 mod platform {
     use super::{
-        bgra_to_rgba_png, normalize_windows_absolute_coord, MouseButton, NativeInputAction,
+        bgra_to_rgba_png, normalize_windows_absolute_coord, windows_keystrokes, Keystroke,
+        MouseButton, NativeInputAction,
     };
     use std::ffi::c_void;
     use std::mem::size_of;
@@ -636,8 +656,9 @@ mod platform {
                 0,
                 SRCCOPY | CAPTUREBLT,
             );
+            // GetDIBits requires that the bitmap is not selected into a DC.
+            SelectObject(mem_dc.0, prev);
             if ok == 0 {
-                SelectObject(mem_dc.0, prev);
                 return Err("Windows BitBlt screen capture failed.".to_string());
             }
             let buf_len = (width as usize)
@@ -671,7 +692,6 @@ mod platform {
                 &mut bmi,
                 DIB_RGB_COLORS,
             );
-            SelectObject(mem_dc.0, prev);
             if scanlines == 0 {
                 return Err("Windows GetDIBits failed to read captured pixels.".to_string());
             }
@@ -716,18 +736,21 @@ mod platform {
         }
     }
 
-    fn unicode_key_input(code_unit: u16, key_up: bool) -> Input {
+    fn key_input(stroke: Keystroke, key_up: bool) -> Input {
+        let (w_vk, w_scan, mut dw_flags) = match stroke {
+            Keystroke::Virtual(vk) => (vk, 0, 0),
+            Keystroke::Unicode(unit) => (0, unit, KEYEVENTF_UNICODE),
+        };
+        if key_up {
+            dw_flags |= KEYEVENTF_KEYUP;
+        }
         Input {
             r#type: INPUT_KEYBOARD,
             u: InputUnion {
                 ki: KeybdInput {
-                    w_vk: 0,
-                    w_scan: code_unit,
-                    dw_flags: if key_up {
-                        KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
-                    } else {
-                        KEYEVENTF_UNICODE
-                    },
+                    w_vk,
+                    w_scan,
+                    dw_flags,
                     time: 0,
                     dw_extra_info: 0,
                 },
@@ -799,9 +822,9 @@ mod platform {
             }
             NativeInputAction::TypeText { text } => {
                 let mut batch = Vec::with_capacity(text.len() * 2);
-                for unit in text.encode_utf16() {
-                    batch.push(unicode_key_input(unit, false));
-                    batch.push(unicode_key_input(unit, true));
+                for stroke in windows_keystrokes(text) {
+                    batch.push(key_input(stroke, false));
+                    batch.push(key_input(stroke, true));
                 }
                 send_inputs(&batch)
             }
@@ -949,5 +972,18 @@ mod tests {
         assert_eq!(normalize_windows_absolute_coord(9999.0, 1920), 65_535);
         assert_eq!(normalize_windows_absolute_coord(-50.0, 1920), 0);
         assert_eq!(normalize_windows_absolute_coord(10.0, 1), 0);
+    }
+
+    #[test]
+    fn newlines_and_tabs_are_typed_as_key_presses() {
+        assert_eq!(
+            windows_keystrokes("a\r\n\tb"),
+            vec![
+                Keystroke::Unicode(u16::from(b'a')),
+                Keystroke::Virtual(0x0D),
+                Keystroke::Virtual(0x09),
+                Keystroke::Unicode(u16::from(b'b')),
+            ]
+        );
     }
 }
