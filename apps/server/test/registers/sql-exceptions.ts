@@ -254,7 +254,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   // device-access.ts
   { file: 'device-access.ts', functionName: 'loadActiveDeviceGrant', table: 'device_grants', fingerprint: '8931fed743', category: 'post-check', reason: 'The delegated grant gate: requires matching org_id, grantee_user_id, active membership, non-null device owner, ended_at IS NULL, and expires_at > now.' },
   { file: 'device-access.ts', functionName: 'loadActiveDeviceGrant', table: 'devices', fingerprint: '8931fed743', category: 'post-check', reason: 'Joins devices inside loadActiveDeviceGrant to require d.owner_user_id IS NOT NULL and same org_id.' },
-  { file: 'device-access.ts', functionName: 'loadDeviceForUse', table: 'devices', fingerprint: 'c357d36563', category: 'post-check', reason: 'This IS the device-use gate (owner path or active grant via loadActiveDeviceGrant); callers receive 404 without either and 403 for read grant requesting full.' },
+  { file: 'device-access.ts', functionName: 'loadDeviceForUse', table: 'devices', fingerprint: 'c683165ada', category: 'post-check', reason: 'This IS the device-use gate (owner path or active grant via loadActiveDeviceGrant); callers receive 404 without either and 403 for read grant requesting full.' },
   { file: 'device-access.ts', functionName: 'assertLocalDeviceAllowed', table: 'instance_admins', fingerprint: '6e1068ebd9', category: 'existence-or-lock', reason: 'Hub-host execution gate checks whether the device owner holds an instance-admin seat; returns boolean only.' },
 
   // device-grants.ts
@@ -497,6 +497,9 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   // desktop browser sign-in (#162)
   { file: 'routes/desktop-signin.ts', functionName: 'POST /api/auth/desktop/code', table: 'desktop_signin_codes', fingerprint: '0ced7be593', category: 'maintenance', reason: 'Prunes expired one-time codes for everyone; no row is read or returned.' },
 
+  { file: 'routes/pair-claim.ts', functionName: 'POST PAIRING_CLAIM_PATH', table: 'devices', fingerprint: '91422b3cb5', category: 'existence-or-lock', reason: 'Re-pairing finds and updates only the claim creator\'s own device in its org.' },
+  { file: 'routes/pair-claim.ts', functionName: 'POST PAIRING_CLAIM_PATH', table: 'devices', fingerprint: 'fc5f85a207', category: 'existence-or-lock', reason: 'Re-pairing finds and updates only the claim creator\'s own device in its org.' },
+
   // routes/diagnostics.ts
   { file: 'routes/diagnostics.ts', functionName: 'GET /api/org/diagnostics', table: 'devices', fingerprint: 'dff48c5864', category: 'admin-aggregate', reason: 'Secret-free counts for org or instance admins; no device is named.' },
 
@@ -583,6 +586,7 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   { file: 'scheduled-tasks.ts', functionName: 'completeHistoryRow', table: 'scheduled_task_runs', fingerprint: '8d8514b12a', category: 'maintenance', reason: 'Scheduler finalizing a task run row it started earlier.' },
   { file: 'scheduled-tasks.ts', functionName: 'completeHistoryRow', table: 'scheduled_tasks', fingerprint: 'db1ff20ebd', category: 'maintenance', reason: 'Scheduler updating last_run status/timestamp on the scheduled task it just executed.' },
   { file: 'scheduled-tasks.ts', functionName: 'fireDueScheduledTasks', table: 'scheduled_tasks', fingerprint: 'b4afc7293f', category: 'maintenance', reason: 'The scheduler finding due tasks across the instance; each fire runs as the task owner and re-checks membership, device and quota.' },
+  { file: 'scheduled-tasks.ts', functionName: 'reloadScheduledTaskForRetry', table: 'scheduled_tasks', fingerprint: '43345a4428', category: 'maintenance', reason: 'Background retry scheduler reloads the task scoped to its recorded org_id and user_id before re-firing.' },
   { file: 'scheduled-tasks.ts', functionName: 'fireScheduledTask', table: 'users', fingerprint: 'b7b9987703', category: 'maintenance', reason: 'Background scheduled task fire looks up the task owner display name for the run actor.' },
 
   // settings.ts

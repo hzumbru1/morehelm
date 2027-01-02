@@ -132,6 +132,7 @@ OT_ENV_FILE=""
 INSTALL_ENV_FILE=""
 SERVER_LAUNCHER=""
 TERMINAL_LAUNCHER=""
+NODE_CLI_SCRIPT=""
 OPENCODE_BIN=""
 ACP_AGENTS_JSON=""
 CLAUDE_BIN=""
@@ -1087,6 +1088,7 @@ derive_paths() {
   INSTALL_ENV_FILE="$ETC_DIR/install.env"
   SERVER_LAUNCHER="$BIN_DIR/morehelm-server"
   TERMINAL_LAUNCHER="$BIN_DIR/morehelm-terminal"
+  NODE_CLI_SCRIPT="$BIN_DIR/morehelm-node"
   LAUNCHD_DIR="$HOME/Library/LaunchAgents"
   SYSTEMD_DIR="$HOME/.config/systemd/user"
 }
@@ -2190,6 +2192,64 @@ SB_BACKEND="${MOREHELM_SANDBOX_BACKEND:-auto}"
 SB_NETWORK="${MOREHELM_SANDBOX_NETWORK:-none}"
 SB_ROOT="${MOREHELM_SANDBOX_ROOT:-}"
 
+# Bounded size-based log rotation (default: rotate > 10 MiB, keep .1/.2/.3).
+# Symlink-safe and atomic-rename based so logs cannot exhaust disk space.
+rotate_log_if_needed() {
+  local log_file="$1"
+  local max_bytes="${2:-${MOREHELM_LOG_MAX_BYTES:-10485760}}"
+  local max_backups="${3:-${MOREHELM_LOG_MAX_BACKUPS:-3}}"
+  case "$max_bytes" in ''|*[!0-9]*) max_bytes=10485760 ;; esac
+  case "$max_backups" in ''|*[!0-9]*) max_backups=3 ;; esac
+  [ "$max_bytes" -gt 0 ] || max_bytes=10485760
+  [ "$max_backups" -ge 1 ] || max_backups=3
+
+  # Refuse to follow or overwrite symlinks.
+  if [ -L "$log_file" ] || [ ! -f "$log_file" ]; then
+    return 1
+  fi
+  local sz=0
+  if stat -f '%z' "$log_file" >/dev/null 2>&1; then
+    sz="$(stat -f '%z' "$log_file")"
+  elif stat -c '%s' "$log_file" >/dev/null 2>&1; then
+    sz="$(stat -c '%s' "$log_file")"
+  else
+    sz="$(wc -c < "$log_file" | tr -d '[:space:]')"
+  fi
+  case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+  if [ "$sz" -le "$max_bytes" ]; then
+    return 1
+  fi
+
+  local idx="$max_backups"
+  while [ "$idx" -ge 1 ]; do
+    if [ -L "${log_file}.${idx}" ]; then
+      return 1
+    fi
+    idx=$((idx - 1))
+  done
+
+  if [ -f "${log_file}.${max_backups}" ]; then
+    rm -f -- "${log_file}.${max_backups}" 2>/dev/null || true
+  fi
+  idx=$((max_backups - 1))
+  while [ "$idx" -ge 1 ]; do
+    if [ -f "${log_file}.${idx}" ]; then
+      mv -f -- "${log_file}.${idx}" "${log_file}.$((idx + 1))" 2>/dev/null || true
+    fi
+    idx=$((idx - 1))
+  done
+  mv -f -- "$log_file" "${log_file}.1" 2>/dev/null || return 1
+  (umask 077 && : > "$log_file") 2>/dev/null || true
+  return 0
+}
+
+OT_LOG_FILE="$OT_PREFIX/logs/open-terminal.log"
+if rotate_log_if_needed "$OT_LOG_FILE"; then
+  if [ ! -t 1 ]; then
+    exec >> "$OT_LOG_FILE" 2>&1
+  fi
+fi
+
 # Co-supervise outbound reverse-tunnel connector OUTSIDE any sandbox whenever
 # tunnel.key + etc/tunnel.env + bin/node-tunnel.mjs exist; otherwise exec directly.
 run_with_optional_tunnel() {
@@ -2197,6 +2257,7 @@ run_with_optional_tunnel() {
   TUNNEL_ENV="$OT_PREFIX/etc/tunnel.env"
   TUNNEL_MJS="$OT_PREFIX/bin/node-tunnel.mjs"
   TUNNEL_REVOKED="$OT_PREFIX/tunnel.revoked"
+  TUNNEL_LOG="$OT_PREFIX/logs/tunnel.log"
   if [ -f "$TUNNEL_KEY" ] && [ -f "$TUNNEL_ENV" ] && [ -f "$TUNNEL_MJS" ]; then
     NODE_EXEC="$(command -v node || true)"
     if [ -x "$OT_PREFIX/node/bin/node" ]; then NODE_EXEC="$OT_PREFIX/node/bin/node"; fi
@@ -2229,8 +2290,17 @@ run_with_optional_tunnel() {
             echo "morehelm-terminal: outbound tunnel permanently revoked (tunnel.revoked present)" >&2
             exit 0
           fi
+          mkdir -p "$OT_PREFIX/logs" 2>/dev/null || true
+          rotate_log_if_needed "$TUNNEL_LOG" || true
+          if [ ! -L "$TUNNEL_LOG" ]; then
+            (umask 077 && touch "$TUNNEL_LOG") 2>/dev/null || true
+          fi
           started_at="$(date +%s)"
-          "$NODE_EXEC" "$TUNNEL_MJS" &
+          if [ ! -L "$TUNNEL_LOG" ]; then
+            "$NODE_EXEC" "$TUNNEL_MJS" >> "$TUNNEL_LOG" 2>&1 &
+          else
+            "$NODE_EXEC" "$TUNNEL_MJS" &
+          fi
           NODE_PID=$!
           wait "$NODE_PID"
           rc=$?
@@ -2783,8 +2853,50 @@ ENV_FILE=$(shq "$HUB_ENV_FILE")
 APP_DIR=$(shq "$APP_DIR")
 NODE_BIN_DIR=$(shq "$NODE_BIN_DIR")
 NPM_BIN=$(shq "$NPM_BIN")
+SERVER_LOG_FILE=$(shq "$LOG_DIR/server.log")
 
 export PATH="\$NODE_BIN_DIR:\${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"
+
+rotate_server_log() {
+  local log_file="\$1"
+  local max_bytes="\${MOREHELM_LOG_MAX_BYTES:-10485760}"
+  local max_backups="\${MOREHELM_LOG_MAX_BACKUPS:-3}"
+  case "\$max_bytes" in ''|*[!0-9]*) max_bytes=10485760 ;; esac
+  case "\$max_backups" in ''|*[!0-9]*) max_backups=3 ;; esac
+  [ "\$max_bytes" -gt 0 ] || max_bytes=10485760
+  [ "\$max_backups" -ge 1 ] || max_backups=3
+  [ ! -L "\$log_file" ] && [ -f "\$log_file" ] || return 1
+  local sz=0
+  if stat -f '%z' "\$log_file" >/dev/null 2>&1; then
+    sz="\$(stat -f '%z' "\$log_file")"
+  elif stat -c '%s' "\$log_file" >/dev/null 2>&1; then
+    sz="\$(stat -c '%s' "\$log_file")"
+  else
+    sz="\$(wc -c < "\$log_file" | tr -d '[:space:]')"
+  fi
+  case "\$sz" in ''|*[!0-9]*) sz=0 ;; esac
+  [ "\$sz" -gt "\$max_bytes" ] || return 1
+  local idx="\$max_backups"
+  while [ "\$idx" -ge 1 ]; do
+    [ ! -L "\${log_file}.\${idx}" ] || return 1
+    idx=\$((idx - 1))
+  done
+  [ -f "\${log_file}.\${max_backups}" ] && rm -f -- "\${log_file}.\${max_backups}" 2>/dev/null || true
+  idx=\$((max_backups - 1))
+  while [ "\$idx" -ge 1 ]; do
+    [ -f "\${log_file}.\${idx}" ] && mv -f -- "\${log_file}.\${idx}" "\${log_file}.\$((idx + 1))" 2>/dev/null || true
+    idx=\$((idx - 1))
+  done
+  mv -f -- "\$log_file" "\${log_file}.1" 2>/dev/null || return 1
+  (umask 077 && : > "\$log_file") 2>/dev/null || true
+  return 0
+}
+
+if rotate_server_log "\$SERVER_LOG_FILE"; then
+  if [ ! -t 1 ]; then
+    exec >> "\$SERVER_LOG_FILE" 2>&1
+  fi
+fi
 
 if [ ! -f "\$ENV_FILE" ]; then
   echo "morehelm-server: missing environment file \$ENV_FILE (re-run the installer)" >&2
@@ -2826,6 +2938,39 @@ write_install_info() {
     "${kvs[@]}"
 }
 
+install_node_cli() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "[dry-run] install node helper CLI at $NODE_CLI_SCRIPT"
+    return 0
+  fi
+  local script_dir="" src_file=""
+  if [ -f "${BASH_SOURCE[0]:-}" ]; then
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  fi
+  for cand in "$script_dir/morehelm-node.sh" "$APP_DIR/scripts/install/morehelm-node.sh"; do
+    if [ -f "$cand" ]; then src_file="$cand"; break; fi
+  done
+  if [ -n "$src_file" ]; then
+    put_file "$NODE_CLI_SCRIPT" 755 "$(cat "$src_file")"
+    return 0
+  fi
+  local dl_hub="$PAIR_HUB_URL"
+  if [ -z "$dl_hub" ] && [ -f "$TUNNEL_ENV_FILE" ]; then
+    dl_hub="$(read_env_value "$TUNNEL_ENV_FILE" "MOREHELM_HUB_URL")"
+  fi
+  dl_hub="${dl_hub%/}"
+  if [ -n "$dl_hub" ]; then
+    local dl_tmp="$TMP_DIR/morehelm-node.sh"
+    if emit_cf_access_curl_config | curl -fsS --retry 2 --connect-timeout 15 --max-time 30 -K - -o "$dl_tmp" "$dl_hub/install/morehelm-node.sh" 2>/dev/null; then
+      if grep -q '# MoreHelm node helper CLI' "$dl_tmp"; then
+        put_file "$NODE_CLI_SCRIPT" 755 "$(cat "$dl_tmp")"
+        return 0
+      fi
+    fi
+    warn "could not download $dl_hub/install/morehelm-node.sh; skipping node helper CLI"
+  fi
+}
+
 write_configs() {
   step "Writing configuration and launchers"
   write_open_terminal_env
@@ -2833,6 +2978,7 @@ write_configs() {
     write_hub_env
   fi
   write_launchers
+  install_node_cli
   write_install_info
 }
 
@@ -3381,6 +3527,7 @@ service_summary() {
     printf '  device status launchctl print gui/%s/%s\n' "$(id -u)" "$TERMINAL_LABEL"
     printf '  device restart launchctl kickstart -k gui/%s/%s\n' "$(id -u)" "$TERMINAL_LABEL"
     printf '  device logs   tail -n 100 %s\n' "$LOG_DIR/open-terminal.log"
+    printf '  node helper   %s status|doctor|logs|restart\n' "$NODE_CLI_SCRIPT"
   else
     if [ "$MODE" = "hub" ]; then
       printf '  hub status    systemctl --user status %s\n' "$HUB_UNIT"
@@ -3390,6 +3537,7 @@ service_summary() {
     printf '  device status systemctl --user status %s\n' "$TERMINAL_UNIT"
     printf '  device restart systemctl --user restart %s\n' "$TERMINAL_UNIT"
     printf '  device logs   tail -n 100 %s\n' "$LOG_DIR/open-terminal.log"
+    printf '  node helper   %s status|doctor|logs|restart\n' "$NODE_CLI_SCRIPT"
   fi
 }
 
@@ -3646,6 +3794,27 @@ write_tunnel_credentials() {
     "${kvs[@]}"
 }
 
+# A per-install secret so re-running the installer updates the existing device row instead of duplicating it.
+node_machine_id() {
+  local id_file="$PREFIX/etc/machine.id"
+  if [ -r "$id_file" ]; then
+    local saved
+    saved="$(tr -d ' \t\r\n' < "$id_file" 2>/dev/null || true)"
+    if [ -n "$saved" ]; then
+      printf '%s' "$saved"
+      return 0
+    fi
+  fi
+  # Random on purpose: the hub lets whoever holds it replace this device.
+  local candidate
+  candidate="$(od -An -N24 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)"
+  if [ -n "$candidate" ]; then
+    mkdir -p "$PREFIX/etc" 2>/dev/null || true
+    (umask 077 && printf '%s\n' "$candidate" > "$id_file") 2>/dev/null || true
+    printf '%s' "$candidate"
+  fi
+}
+
 # With --pair-code, exchange the one-time code for a device row on the hub.
 # Failure never fails the install: the summary's pairing string is the
 # fallback, exactly like copying the URL/token by hand.
@@ -3665,11 +3834,15 @@ register_with_hub() {
     return 0
   fi
   # The body goes through a private file: other programs can read command-line arguments.
-  local payload payload_file resp_file claim_ok=0
+  local payload payload_file resp_file claim_ok=0 machine_id machine_field=""
   payload_file="$TMP_DIR/pair-claim-request.json"
   resp_file="$TMP_DIR/pair-claim-response.json"
+  machine_id="$(node_machine_id)"
+  if [ -n "$machine_id" ]; then
+    machine_field=",\"machineId\":\"$(json_escape "$machine_id")\""
+  fi
   if [ "$EFFECTIVE_TRANSPORT" = "tunnel" ]; then
-    payload="{\"$CLAIM_FIELD\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"transport\":\"tunnel\",\"sandbox\":$(sandbox_policy_json)}"
+    payload="{\"$CLAIM_FIELD\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"transport\":\"tunnel\",\"sandbox\":$(sandbox_policy_json)${machine_field}}"
     (umask 077 && printf '%s' "$payload" > "$payload_file")
     emit_cf_access_curl_config | curl -fsS -m 20 -K - -X POST "$PAIR_HUB_URL/api/pair/claim" -H 'content-type: application/json' --data-binary "@$payload_file" -o "$resp_file" 2>/dev/null && claim_ok=1
     rm -f "$payload_file"
@@ -3691,7 +3864,7 @@ register_with_hub() {
     warn "could not pair with $PAIR_HUB_URL in tunnel mode (unreachable from here, or the code expired)."
     return 0
   fi
-  payload="{\"$CLAIM_FIELD\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"baseUrl\":\"$(json_escape "$DEVICE_URL")\",\"token\":\"$(json_escape "$API_KEY")\",\"sandbox\":$(sandbox_policy_json)}"
+  payload="{\"$CLAIM_FIELD\":\"$(json_escape "$PAIR_CODE")\",\"name\":\"$(json_escape "$(node_display_name)")\",\"baseUrl\":\"$(json_escape "$DEVICE_URL")\",\"token\":\"$(json_escape "$API_KEY")\",\"sandbox\":$(sandbox_policy_json)${machine_field}}"
   (umask 077 && printf '%s' "$payload" > "$payload_file")
   emit_cf_access_curl_config | curl -fsS -m 20 -K - -X POST "$PAIR_HUB_URL/api/pair/claim" -H 'content-type: application/json' --data-binary "@$payload_file" >/dev/null 2>&1 && claim_ok=1
   rm -f "$payload_file"

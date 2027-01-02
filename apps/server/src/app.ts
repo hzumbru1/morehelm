@@ -123,12 +123,10 @@ import { registerNotificationRoutes } from './routes/notifications.js'
 import { registerScheduledTaskRoutes } from './routes/scheduled-tasks.js'
 import { registerResearchRoutes } from './routes/research.js'
 import { registerSearchRoutes } from './routes/search.js'
-import { startScheduledTaskScheduler } from './scheduled-tasks.js'
+import { createScheduledTaskRetryManager, startScheduledTaskScheduler } from './scheduled-tasks.js'
 import { registerOfflineQueueRoutes } from './routes/offline-queue.js'
-import {
-  drainQueuedPrompts,
-  startOfflineQueueScheduler,
-} from './offline-queue.js'
+import { drainQueuedPrompts, startOfflineQueueScheduler } from './offline-queue.js'
+import { registerOpsHealthRoutes } from './routes/ops-health.js'
 import { clearPlanUsageCache } from './plan-usage.js'
 import type { CancelAllResult, RunRegistry } from './runs.js'
 import { createRunRegistry } from './runs.js'
@@ -196,6 +194,8 @@ import {
 import { registerQuotaRoutes } from './routes/quota.js'
 import { registerOutsideAccessRoutes } from './routes/outside-access.js'
 import { registerTaskWebhookRoutes } from './routes/task-webhooks.js'
+import { registerHubWorkspaceRoutes } from './routes/hub-workspaces.js'
+import type { HubWorkspaceProvider } from './hub-workspaces.js'
 import { registerSecurity } from './security.js'
 
 export interface BuildAppOptions {
@@ -238,6 +238,7 @@ export interface BuildAppOptions {
    * fixture directory here; production leaves it unset.
    */
   updatesDir?: string | null
+  hubWorkspaces?: HubWorkspaceProvider | null
   /**
    * TLS credentials for built-in HTTPS (default: plain HTTP). Resolved by
    * the entry point from `TLS_CERT_FILE`/`TLS_KEY_FILE` (see src/tls.ts);
@@ -416,6 +417,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   // The scheduled-task scheduler's stop function, when this app starts one
   // (set inside the route plugin below); the timer stops with the app.
   let stopScheduledTasks: (() => void) | null = null
+  let stopScheduledTaskRetries: (() => void) | null = null
   let stopOfflineQueue: (() => void) | null = null
   let stopConversationRetention: (() => void) | null = null
   let stopDeviceGrantSweeper: (() => void) | null = null
@@ -439,12 +441,14 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
   registerLiveWorkShutdown(app, nodeTunnels, {
     stopSchedulers: () => {
       stopScheduledTasks?.()
+      stopScheduledTaskRetries?.()
       stopOfflineQueue?.()
     },
     cancelRuns: () => cancelLiveRuns?.(),
     disposeSessions: () => Promise.all([acpSessionPool.close(), disposeEphemeralSessions?.()]),
   })
   app.addHook('onClose', async () => {
+    stopScheduledTaskRetries?.()
     stopConversationRetention?.()
     stopDeviceGrantSweeper?.()
     stopArtifactCollab?.()
@@ -710,13 +714,14 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
       const sweeper = startDeviceGrantExpirySweeper(db, grantDeps)
       stopDeviceGrantSweeper = sweeper.stop
     }
-    // Backup routes register after the live runtime registries so a validated
-    // restore can flip the restoring gate and drain all live runs, ephemeral
-    // sessions, grants, SSE subscribers, and replay buffers before mutating DB.
+    const scheduledTaskRetries = createScheduledTaskRetryManager(db, { startRun: chatHandle.startRun, runs })
+    stopScheduledTaskRetries = () => scheduledTaskRetries.stop()
+    const hubWorkspaces = registerHubWorkspaceRoutes(instance, db, options.hubWorkspaces)
     registerBackupRoutes(instance, db, {
       isRestoring: isRestoringBackup,
       beforeRestore: async () => {
         restoringBackup = true
+        scheduledTaskRetries.clearAll()
         computerUse.revokeAll('revoked')
         browserBridge.revokeAll()
         revokeAllBrowserBridgeGrants()
@@ -735,14 +740,13 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
         artifactCollab.disconnectAll()
         await drainThenDisconnect({
           work: () => Promise.allSettled([
-            runs.cancelAll(),
-            ephemeral.disposeAllSessions(),
-            acpSessionPool.disposeAll(),
-            getSharedHostedMcpManager(db).disposeAll(),
+            runs.cancelAll(), ephemeral.disposeAllSessions(), acpSessionPool.disposeAll(),
+            getSharedHostedMcpManager(db).disposeAll(), hubWorkspaces?.stopAll() ?? Promise.resolve(),
           ]),
           disconnect: () => nodeTunnels.closeAllConnections(1001, 'backup restore'),
         })
         // Runs finishing during drain may re-populate recent buffers or pool; clear again.
+        scheduledTaskRetries.clearAll()
         artifactCollab.disconnectAll()
         computerUse.revokeAll('revoked')
         browserBridge.revokeAll()
@@ -764,57 +768,39 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
           work: () => acpSessionPool.disposeAll(),
           disconnect: () => nodeTunnels.closeAllConnections(1001, 'backup restore'),
         })
-        await getSharedHostedMcpManager(db).disposeAll().catch(() => undefined)
+        await Promise.allSettled([getSharedHostedMcpManager(db).disposeAll(), hubWorkspaces?.stopAll() ?? Promise.resolve()])
       },
-      afterRestore: () => {
-        restoringBackup = false
-      },
+      afterRestore: () => { restoringBackup = false },
     })
-    // One shared offboarding hook for manual removal, recovery holds, and SCIM
-    // deprovisioning (#56): the same run registry chat registers into, the
-    // ephemeral sessions' disposal path, warm ACP session pool, and live chat SSE teardown.
+    // Shared offboarding hook for manual removal, recovery holds, and SCIM (#56).
     const memberOffboarding = {
       runs,
       acpSessionPool,
       clearUserAllowlists: chatHandle.clearOrgUserAllowlists,
-      evictHostedMcpForUser: (orgId: string, userId: string) =>
-        getSharedHostedMcpManager(db).evictUser(orgId, userId),
-      disconnectNodeTunnelsForUser: (orgId: string, userId: string) =>
-        nodeTunnels.disconnectUser(orgId, userId, 4003, 'member offboarded'),
+      evictHostedMcpForUser: (orgId: string, userId: string) => getSharedHostedMcpManager(db).evictUser(orgId, userId),
+      disconnectNodeTunnelsForUser: (orgId: string, userId: string) => nodeTunnels.disconnectUser(orgId, userId, 4003, 'member offboarded'),
+      cancelScheduledTaskRetriesForUser: (orgId: string, userId: string) => scheduledTaskRetries.cancelForUser(orgId, userId),
       ephemeral: {
         disposeSessionsForUser: async (orgId: string, userId: string) => {
           chatHandle.disconnectOrgUser(orgId, userId)
           artifactCollab.disconnectOrgUser(orgId, userId)
           await agentBrowser.closeSessionsForUser(orgId, userId).catch(() => 0)
+          await hubWorkspaces?.stopUser(orgId, userId).catch(() => undefined) // files stay: a reset runs this too
           return ephemeral.disposeSessionsForUser(orgId, userId)
         },
         disposeSessionsForUserOnDevice: ephemeral.disposeSessionsForUserOnDevice,
       },
     }
     registerMemberRoutes(instance, db, memberOffboarding)
-    // Checkpoints share the run registry so a rewind can refuse while a
-    // run is live on the conversation (see routes/checkpoints.ts).
     registerCheckpointRoutes(instance, db, { runs, acpSessionPool })
-    // Scheduled tasks fire through the chat routes' own run starter, so a
-    // scheduled prompt is indistinguishable from an interactive one once
-    // it starts (quota, health gate, registry, notifications).
-    registerScheduledTaskRoutes(instance, db, { startRun: chatHandle.startRun, runs })
-    // Outside automation (docs/automation.md): off until a user creates a
-    // token or a webhook. Both go through the same run starter.
-    registerOutsideAccessRoutes(instance, db, {
-      startRun: chatHandle.startRun,
-      runs,
-      enforceLegalAcceptance,
-    })
+    registerScheduledTaskRoutes(instance, db, { startRun: chatHandle.startRun, runs, retries: scheduledTaskRetries })
+    registerOutsideAccessRoutes(instance, db, { startRun: chatHandle.startRun, runs, enforceLegalAcceptance })
     registerTaskWebhookRoutes(instance, db, { startRun: chatHandle.startRun, runs })
     registerResearchRoutes(instance, db, { startRun: chatHandle.startRun, runs })
     registerActivityRoutes(instance, db, runs)
     registerNotificationRoutes(instance, db, runs)
     if (options.scheduledTasksScheduler) {
-      stopScheduledTasks = startScheduledTaskScheduler(db, {
-        startRun: chatHandle.startRun,
-        runs,
-      })
+      stopScheduledTasks = startScheduledTaskScheduler(db, { startRun: chatHandle.startRun, runs }, { retries: scheduledTaskRetries })
     }
     // Offline queue: the list/edit/reorder/hold/cancel routes are always
     // registered; the drain loop that starts queued prompts when a device
@@ -902,6 +888,7 @@ export function buildApp(db: Db, options: BuildAppOptions = {}): FastifyInstance
     registerWebSearchRoutes(instance, db, { enforceLegalAcceptance })
     registerPendingSlicesRoutes(instance, db, { acpSessionPool })
     registerQuotaRoutes(instance, db)
+    registerOpsHealthRoutes(instance, db, { runs, nodeTunnels })
   })
 
   registerHealthRoutes(app)
@@ -982,10 +969,10 @@ export const INSTALL_ASSETS = [
   { route: '/install/launchd.plist.template', file: 'launchd.plist.template' },
   { route: '/install/systemd.service.template', file: 'systemd.service.template' },
   { route: '/install/node-tunnel.mjs', file: 'node-tunnel.mjs' },
+  { route: '/install/morehelm-node.sh', file: 'morehelm-node.sh' },
 ] as const
 
 type InstallAssetFile = (typeof INSTALL_ASSETS)[number]['file']
-
 const installAssetCache = new Map<string, string>()
 
 /** Read one install asset from the repo layout, if this deployment has it. */

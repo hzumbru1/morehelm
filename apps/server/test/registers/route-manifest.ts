@@ -52,11 +52,16 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   // app.ts
   publicRoute('GET', '/health', 'Liveness only; the probe names no org, user or device.'),
   publicRoute('GET', '/api/health', 'Liveness only; the probe names no org, user or device.'),
+
+  // routes/ops-health.ts
+  publicRoute('GET', '/api/ready', 'Readiness probe checking DB connectivity via bounded SELECT 1; names no org, user, device, or error details.'),
+  route('GET', '/api/metrics', 'session-or-metrics-token', 'Secret-free operational server metrics (uptime, active run count, node tunnel counters, DB probe latency, memory RSS); requires the server administrator session or constant-time MOREHELM_METRICS_TOKEN.', ['instance-admin']),
   publicRoute('GET', '/install.sh', 'A closed list of install assets, served file by file with no directory to traverse.'),
   publicRoute('GET', '/install.ps1', 'A closed list of install assets, served file by file with no directory to traverse.'),
   publicRoute('GET', '/install/launchd.plist.template', 'A closed list of install assets, served file by file with no directory to traverse.'),
   publicRoute('GET', '/install/systemd.service.template', 'A closed list of install assets, served file by file with no directory to traverse.'),
   publicRoute('GET', '/install/node-tunnel.mjs', 'A closed list of install assets, served file by file with no directory to traverse.'),
+  publicRoute('GET', '/install/morehelm-node.sh', 'A closed list of install assets, served file by file with no directory to traverse.'),
   publicRoute('GET', '/install/*', 'A closed list of install assets, served file by file with no directory to traverse.'),
 
   // routes/updates.ts
@@ -131,6 +136,16 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('POST', '/api/devices/:id/git/pr', 'Files and git on the caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:id/files/content', 'Files and git on the caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:id/files/download', 'Raw binary file download on the caller\'s own device through the device-use gate.'),
+  session('GET', '/api/hub-workspaces/me', 'Caller\'s own opt-in Hub Workspace status.'),
+  session('POST', '/api/hub-workspaces/me/start', 'Start caller\'s own opt-in Hub Workspace container.'),
+  session('POST', '/api/hub-workspaces/me/stop', 'Stop caller\'s own running Hub Workspace container.'),
+  session('DELETE', '/api/hub-workspaces/me', 'Delete caller\'s own Hub Workspace container and data.'),
+
+  // routes/device-file-ops.ts
+  session('POST', '/api/devices/:id/files/upload', 'Bounded file upload on the caller\'s own open-terminal device through the writable device-use gate.'),
+  session('POST', '/api/devices/:id/files/mkdir', 'Folder creation on the caller\'s own open-terminal device through the writable device-use gate.'),
+  session('POST', '/api/devices/:id/files/rename', 'File or folder rename on the caller\'s own open-terminal device through the writable device-use gate.'),
+  session('DELETE', '/api/devices/:id/files', 'File or folder deletion on the caller\'s own open-terminal device through the writable device-use gate.'),
 
   // routes/code-tools.ts
   session('PUT', '/api/devices/:id/files/content', 'Files and git on the caller\'s own device through the device-use gate.'),

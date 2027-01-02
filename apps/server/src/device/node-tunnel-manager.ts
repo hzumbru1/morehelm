@@ -17,7 +17,7 @@ import {
   type NodeTunnelManager,
   type TunnelFetchOptions,
 } from './node-tunnel-loopback.js'
-export type { NodeTunnelConnectionSummary, NodeTunnelManager, TunnelFetchOptions } from './node-tunnel-loopback.js'
+export type { NodeTunnelConnectionSummary, NodeTunnelManager, NodeTunnelMetrics, TunnelFetchOptions } from './node-tunnel-loopback.js'
 import {
   NODE_TUNNEL_CLOSE_REPLACED,
   NODE_TUNNEL_MAX_INFLIGHT_HTTP,
@@ -283,6 +283,14 @@ export function createNodeTunnelManager(options?: {
       const conn = connections.get(deviceId)
       const isLive = Boolean(conn && conn.socket.readyState === WebSocket.OPEN)
       return telemetry.get(deviceId, isLive)
+    },
+
+    getMetrics() {
+      let connected = 0
+      for (const conn of connections.values()) {
+        if (conn.socket.readyState === WebSocket.OPEN) connected += 1
+      }
+      return { connected, ...telemetry.getCounters() }
     },
 
     fetch(deviceId, pathname, fetchOpts = {}) {

@@ -39,6 +39,7 @@ import {
   WHOLE_COMPUTER,
 } from './PairNodeWizard.js'
 import { EnrollmentKeys } from './EnrollmentKeys.js'
+import { HubWorkspaceCard } from './HubWorkspaceCard.js'
 import {
   Banner,
   Button,
@@ -851,7 +852,19 @@ export function Devices({
                 device.transport === 'tunnel' &&
                 device.tunnelConnected === false &&
                 !device.disconnectedAt ? (
-                  <DeviceTunnelFixHint platform={device.tunnelTelemetry?.platform} />
+                  <div className="stack">
+                    <DeviceTunnelFixHint platform={device.tunnelTelemetry?.platform} />
+                    <div className="device-inline-actions">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setTunnelModal({ device, mode: 'rotate' })}
+                      >
+                        <Icon name="refresh" size={13} />
+                        <span>Repair / Reconnect…</span>
+                      </Button>
+                    </div>
+                  </div>
                 ) : null}
 
                 {mine || canRequestAccess || (canManage && !sharedWithMe) ? (
@@ -1318,6 +1331,7 @@ export function Devices({
           devices shared with this workspace.
         </p>
       )}
+      <HubWorkspaceCard />
       <DeviceTunnelModal
         device={tunnelModal?.device ?? null}
         mode={tunnelModal?.mode ?? 'enable'}

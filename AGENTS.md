@@ -47,3 +47,14 @@ Welcome. MoreHelm is a TypeScript and Rust monorepo (`packages/shared`, `apps/se
 ## Security & Secret Hygiene
 - Never commit `.env`, `.p12`, `.pfx`, `.key`, `INSTANCE_SECRET_KEY`, `TAURI_SIGNING_PRIVATE_KEY`, SCIM bearer tokens, or provider API keys.
 - Never log secrets, credentials, raw user prompts, or private tokens into `audit_events`.
+
+### Pre-PR Adversarial Security Gate (mandatory before `gh pr create`)
+Before opening any PR that touches authentication, public/unauthenticated endpoints, elevation or installers, local IPC/loopback servers, OS permissions (macOS TCC / Windows UAC), or destructive lifecycle hooks, run a **fresh, cold read-only adversarial review** (a separate subagent or clean diff-only pass with no author context) whose sole job is to try to break the diff against these boundaries:
+1. **Same-user / TCC confused deputy:** Never expose OS-permitted or elevated capabilities (Screen Recording, Accessibility, admin) over an auto-started localhost port or a `$HOME` token file readable by other processes running as the same user.
+2. **Elevation & TOCTOU:** Never write a script or binary to a user-writable directory (`$env:TEMP`, `/tmp`) and then execute it elevated (`-Verb RunAs`, `sudo`); pass static allowlisted commands in memory (e.g., `-EncodedCommand`) or use properly quoted, non-user-writable paths.
+3. **Public endpoints & identity:** Never match, overwrite, or hijack an existing record using a readable or guessable OS/hardware identifier (such as `/etc/machine-id`, `IOPlatformUUID`, `MachineGuid`, or hostname); require a high-entropy random secret stored only as a hash (e.g., SHA-256).
+4. **Destructive lifecycle hooks & shared prefixes:** Trace every caller of any shared lifecycle callback (e.g., `memberOffboarding`, password reset, backup restore, shutdown) before attaching file or data deletion to it, and never delete a shared install prefix (`~/.morehelm`) in a node-only scope when hub state (`hub.env`, database, encryption keys) may share that directory.
+5. **Process killing & PID locks:** Never kill processes by a broad command-line substring (e.g., `pkill -f "open-terminal"`), and never kill a PID read from a lockfile without first verifying the live process's command line/executable matches the expected binary (prevents killing unrelated processes after PID reuse across reboots).
+6. **Service/task name parity & tenant isolation:** Verify real service/task names directly against `scripts/install/` before referencing them in UI hints or scripts, and confirm explicit `org_id` and `owner_user_id` scoping on every read and write.
+
+Fix all findings and re-run verification **before** running `gh pr create`.

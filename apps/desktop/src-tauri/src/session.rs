@@ -262,11 +262,23 @@ fn session_cookie(hub: &Url, token: String) -> Cookie<'static> {
 }
 
 /// Resize and retitle the main window from setup dimensions to full workspace
-/// dimensions once the user navigates into the hub (NEW-36).
+/// dimensions once the user navigates into the hub (NEW-36), restoring any
+/// persisted window geometry when present.
 fn configure_hub_window(window: &WebviewWindow) {
     let _ = window.set_title("MoreHelm");
     let _ = window.set_min_size(Some(tauri::LogicalSize::new(900.0, 600.0)));
-    let _ = window.set_size(tauri::LogicalSize::new(1280.0, 800.0));
+    if let Some(geom) = crate::config::load_main_window_geometry(window.app_handle()) {
+        let _ = window.set_size(tauri::LogicalSize::new(
+            f64::from(geom.width),
+            f64::from(geom.height),
+        ));
+        crate::config::apply_saved_window_position(window, geom);
+    } else {
+        let _ = window.set_size(tauri::LogicalSize::new(
+            f64::from(crate::config::DEFAULT_MAIN_WINDOW_WIDTH),
+            f64::from(crate::config::DEFAULT_MAIN_WINDOW_HEIGHT),
+        ));
+    }
 }
 
 /// Write the session token into the webview's cookie store. On macOS this

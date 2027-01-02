@@ -66,6 +66,7 @@
  */
 import { fileVersion } from '../file-version.js'
 import { registerDeviceFileDownloadRoute } from './device-file-download.js'
+import { registerDeviceFileOpsRoutes } from './device-file-ops.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { readdir, realpath } from 'node:fs/promises'
 import { homedir, hostname as osHostname } from 'node:os'
@@ -797,7 +798,7 @@ export function registerDeviceRoutes(
     },
   )
 
-  registerPairClaimRoute(app, db, { enforceLegalAcceptance })
+  registerPairClaimRoute(app, db, { enforceLegalAcceptance, nodeTunnels: options.nodeTunnels })
   registerEnrollmentKeyRoutes(app, db)
 
   app.patch<{ Params: { id: string } }>(
@@ -1613,6 +1614,11 @@ export function registerDeviceRoutes(
   )
 
   registerDeviceFileDownloadRoute(app, db, {
+    readPathQuery,
+    sendDeviceProxyError,
+  })
+
+  registerDeviceFileOpsRoutes(app, db, {
     readPathQuery,
     sendDeviceProxyError,
   })

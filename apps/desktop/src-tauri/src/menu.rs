@@ -9,9 +9,10 @@
 //! *Check for Updates…* item (`updater::check_for_updates_interactive`):
 //! a native dialog reports the outcome.
 
-use tauri::menu::{Menu, MenuEvent, MenuItem, MenuItemKind};
+use tauri::menu::{Menu, MenuEvent, MenuItem, MenuItemKind, SubmenuBuilder};
 use tauri::{AppHandle, Runtime};
 
+use crate::uninstall::UninstallScope;
 use crate::updater::check_for_updates_interactive;
 
 /// Id of the menu-bar *Check for Updates…* item. The tray menu has its
@@ -21,6 +22,9 @@ pub const CHECK_FOR_UPDATES_MENU_ID: &str = "app-menu-check-updates";
 pub const SCREENSHOT_MENU_ID: &str = "app-menu-screenshot";
 #[cfg(target_os = "macos")]
 pub const MACOS_PERMISSIONS_MENU_ID: &str = "app-menu-macos-permissions";
+pub const UNINSTALL_NODE_MENU_ID: &str = "app-menu-uninstall-node";
+pub const UNINSTALL_APP_MENU_ID: &str = "app-menu-uninstall-app";
+pub const UNINSTALL_ALL_MENU_ID: &str = "app-menu-uninstall-all";
 
 /// Build the menu bar: Tauri's default menu plus *Check for Updates…*
 /// directly after *About*.
@@ -73,6 +77,7 @@ pub fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         let position = if submenu.items()?.is_empty() { 0 } else { 1 };
         submenu.insert(&item, position)?;
         submenu.insert(&screenshot_item, position + 1)?;
+        let mut next_pos = position + 2;
         #[cfg(target_os = "macos")]
         {
             let permissions_item = MenuItem::with_id(
@@ -82,8 +87,15 @@ pub fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                 true,
                 None::<&str>,
             )?;
-            submenu.insert(&permissions_item, position + 2)?;
+            submenu.insert(&permissions_item, next_pos)?;
+            next_pos += 1;
         }
+        let uninstall_submenu = SubmenuBuilder::new(app, "Uninstall")
+            .text(UNINSTALL_NODE_MENU_ID, "Uninstall Node Service…")
+            .text(UNINSTALL_APP_MENU_ID, "Uninstall Desktop App…")
+            .text(UNINSTALL_ALL_MENU_ID, "Uninstall Both (Node + App)…")
+            .build()?;
+        submenu.insert(&uninstall_submenu, next_pos)?;
     }
     Ok(menu)
 }
@@ -110,6 +122,15 @@ pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         #[cfg(target_os = "macos")]
         MACOS_PERMISSIONS_MENU_ID => {
             crate::macos_permissions::open_permissions_interactive(app);
+        }
+        UNINSTALL_NODE_MENU_ID => {
+            crate::uninstall::uninstall_interactive(app, UninstallScope::Node);
+        }
+        UNINSTALL_APP_MENU_ID => {
+            crate::uninstall::uninstall_interactive(app, UninstallScope::App);
+        }
+        UNINSTALL_ALL_MENU_ID => {
+            crate::uninstall::uninstall_interactive(app, UninstallScope::All);
         }
         _ => {}
     }

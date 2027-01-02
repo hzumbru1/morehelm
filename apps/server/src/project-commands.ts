@@ -68,7 +68,9 @@ export function parseCommandList(value: unknown, previous: ProjectCommand[], use
 export function terminalInput(cwd: string, command: string): string {
   if (/^([A-Za-z]:|\\\\)/.test(cwd)) {
     // Double quotes, refusing what a shell still expands inside them.
-    if (/["$`%\r\n\0]/.test(cwd)) throw new BadRequestError('the folder path contains characters a command cannot use')
+    if (/["$`%\r\n\0]/.test(cwd) || UNSEEN.test(cwd)) {
+      throw new BadRequestError('the folder path contains characters a command cannot use')
+    }
     return `pushd "${cwd}" && (${command})\r`
   }
   if (UNSEEN.test(cwd)) throw new BadRequestError('the folder path contains characters a command cannot use')

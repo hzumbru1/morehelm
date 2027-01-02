@@ -54,13 +54,14 @@ export function isRichArtifactKind(value: unknown): value is RichArtifactKind {
 /** Maximum script length stored inside a `model3d` manifest (characters). */
 export const MAX_MODEL3D_SCRIPT_LENGTH = 200_000
 
-export type Model3dSourceEngine = 'build123d' | 'openscad' | 'solidworks' | 'autodesk' | 'external'
+export type Model3dSourceEngine = 'build123d' | 'openscad' | 'solidworks' | 'autodesk' | 'sculta' | 'external'
 
 export const MODEL3D_SOURCE_ENGINES: readonly Model3dSourceEngine[] = [
   'build123d',
   'openscad',
   'solidworks',
   'autodesk',
+  'sculta',
   'external',
 ] as const
 
@@ -843,6 +844,7 @@ function isModel3dSourceEngine(value: unknown): value is Model3dSourceEngine {
     value === 'openscad' ||
     value === 'solidworks' ||
     value === 'autodesk' ||
+    value === 'sculta' ||
     value === 'external'
   )
 }

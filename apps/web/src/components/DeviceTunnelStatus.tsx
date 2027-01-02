@@ -5,6 +5,7 @@ import { Button, Icon } from '../ui/index.js'
 export function DeviceTunnelFixHint({ platform }: { platform?: string | null }) {
   const [copied, setCopied] = useState(false)
   const cmd = tunnelFixHintCommand(platform)
+  if (!cmd) return null
   const copy = () => {
     void navigator.clipboard?.writeText(cmd).then(() => {
       setCopied(true)

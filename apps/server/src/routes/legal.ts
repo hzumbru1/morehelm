@@ -85,6 +85,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 /** Paths allowed for an authenticated session before legal terms acceptance (#5). */
 export const LEGAL_GATE_ALLOWLIST = new Set([
   '/api/health',
+  '/api/ready',
   '/api/auth/status',
   '/api/auth/csrf',
   '/api/auth/register',

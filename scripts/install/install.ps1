@@ -1454,6 +1454,23 @@ function Install-StartupFallback {
     Write-Detail "registered per-user Startup launcher '$vbsPath' (no administrator rights required)"
 }
 
+# The command an elevated PowerShell runs to register a task. Values travel as
+# base64 data, never as script text, and nothing is read from disk: a file in a
+# user-writable folder could be swapped before the person approves the prompt.
+function New-ElevatedTaskCommand([hashtable]$Values) {
+    $data = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Values | ConvertTo-Json -Compress)))
+    $body = @'
+$ErrorActionPreference = 'Stop'
+$v = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__DATA__')) | ConvertFrom-Json
+$action = New-ScheduledTaskAction -Execute $v.Execute -Argument $v.Argument -WorkingDirectory $v.WorkingDirectory
+$triggers = @((New-ScheduledTaskTrigger -AtLogOn -User $v.Account), (New-ScheduledTaskTrigger -AtStartup))
+$principal = New-ScheduledTaskPrincipal -UserId $v.Account -LogonType Interactive -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -Hidden
+Register-ScheduledTask -TaskName $v.TaskName -Description $v.Description -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+'@
+    return $body.Replace('__DATA__', $data)
+}
+
 function Register-MoreHelmTask {
     param(
         [Parameter(Mandatory = $true)][string]$TaskName,
@@ -1549,12 +1566,37 @@ function Register-MoreHelmTask {
             -Trigger $triggers `
             -Principal $principal `
             -Settings $settings `
-            -Force | Out-Null
+            -Force `
+            -ErrorAction Stop | Out-Null
         $script:StartupFallbacks.Remove($TaskName)
         Write-Detail "registered scheduled task '$TaskName'"
     } catch {
-        Write-Warn "Task Scheduler could not register '$TaskName' ($($_.Exception.Message)); falling back to per-user Startup folder."
-        Install-StartupFallback -TaskName $TaskName -PowerShellExe $PowerShellExe -Arguments $arguments -WorkingDirectory $RootPath
+        $regErr = $_.Exception.Message
+        $elevatedOk = $false
+        if (-not $isAdmin -and -not $NonInteractive) {
+            try {
+                Write-Detail "Windows will ask for administrator permission to register scheduled task '$TaskName'."
+                $command = New-ElevatedTaskCommand @{
+                    TaskName = $TaskName; Description = $Description; Execute = $wscriptExe
+                    Argument = $wscriptArgs; WorkingDirectory = $RootPath; Account = $Account
+                }
+                $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+                $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                $elev = Start-Process -FilePath $windowsPowerShell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile', '-EncodedCommand', $encoded
+                if ($elev -and $elev.ExitCode -eq 0) {
+                    $elevatedOk = $true
+                }
+            } catch {
+                $regErr = $_.Exception.Message
+            }
+        }
+        if ($elevatedOk) {
+            $script:StartupFallbacks.Remove($TaskName)
+            Write-Detail "registered scheduled task '$TaskName' (elevated)"
+        } else {
+            Write-Warn "Task Scheduler could not register '$TaskName' ($regErr); falling back to per-user Startup folder."
+            Install-StartupFallback -TaskName $TaskName -PowerShellExe $PowerShellExe -Arguments $arguments -WorkingDirectory $RootPath
+        }
     }
 }
 
@@ -2037,7 +2079,26 @@ function Write-SandboxedTerminalLauncher {
         '$errorLogPath = Join-Path $logDir ''terminal.error.log''',
         '$launcherLogPath = Join-Path $logDir ''terminal.launcher.log''',
         '$pidPath = Join-Path $runDir ''terminal.pid''',
+        'function Invoke-BoundedLogRotation([string]$Path, [long]$MaxBytes = 10485760, [int]$MaxBackups = 3) {',
+        '    if (-not (Test-Path -LiteralPath $Path)) { return $false }',
+        '    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue',
+        '    if ($null -eq $item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }',
+        '    if ($item.Length -le $MaxBytes) { return $false }',
+        '    for ($idx = $MaxBackups; $idx -ge 1; $idx--) {',
+        '        if (Test-Path -LiteralPath "$Path.$idx") {',
+        '            $si = Get-Item -LiteralPath "$Path.$idx" -Force -ErrorAction SilentlyContinue',
+        '            if ($null -ne $si -and ($si.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }',
+        '        }',
+        '    }',
+        '    if (Test-Path -LiteralPath "$Path.$MaxBackups") { Remove-Item -LiteralPath "$Path.$MaxBackups" -Force -ErrorAction SilentlyContinue }',
+        '    for ($idx = $MaxBackups - 1; $idx -ge 1; $idx--) {',
+        '        if (Test-Path -LiteralPath "$Path.$idx") { Move-Item -LiteralPath "$Path.$idx" -Destination "$Path.$($idx + 1)" -Force -ErrorAction SilentlyContinue }',
+        '    }',
+        '    Move-Item -LiteralPath $Path -Destination "$Path.1" -Force -ErrorAction SilentlyContinue',
+        '    return $true',
+        '}',
         'function Write-SandboxLog([string]$Message) {',
+        '    [void](Invoke-BoundedLogRotation $launcherLogPath)',
         '    $stamp = ("[{0}] {1}" -f (Get-Date).ToString(''yyyy-MM-dd HH:mm:ss''), $Message)',
         '    Add-Content -LiteralPath $launcherLogPath -Value $stamp -Encoding ASCII -ErrorAction SilentlyContinue',
         '}',
@@ -2046,8 +2107,8 @@ function Write-SandboxedTerminalLauncher {
         '    if ($Arg -notmatch ''[\s"]'') { return $Arg }',
         '    return ''"'' + ($Arg -replace ''(\\*)"'', ''$1$1\"'' -replace ''(\\+)$'', ''$1$1'') + ''"''',
         '}',
-        'if (Test-Path -LiteralPath $logPath) { Move-Item -LiteralPath $logPath -Destination "$logPath.previous" -Force -ErrorAction SilentlyContinue }',
-        'if (Test-Path -LiteralPath $errorLogPath) { Move-Item -LiteralPath $errorLogPath -Destination "$errorLogPath.previous" -Force -ErrorAction SilentlyContinue }',
+        'if (-not (Invoke-BoundedLogRotation $logPath) -and (Test-Path -LiteralPath $logPath)) { Move-Item -LiteralPath $logPath -Destination "$logPath.previous" -Force -ErrorAction SilentlyContinue }',
+        'if (-not (Invoke-BoundedLogRotation $errorLogPath) -and (Test-Path -LiteralPath $errorLogPath)) { Move-Item -LiteralPath $errorLogPath -Destination "$errorLogPath.previous" -Force -ErrorAction SilentlyContinue }',
         'try {',
         '    $keyPath = Join-Path $Root ''open-terminal.key''',
         '    if (-not (Test-Path -LiteralPath $keyPath -PathType Leaf)) { throw "Missing Open Terminal API key at $keyPath." }',
@@ -2206,6 +2267,8 @@ function Write-SandboxedTerminalLauncher {
         '        $env:MOREHELM_OPEN_TERMINAL_PORT = "$TerminalPort"',
         '        $tOut = Join-Path $logDir ''tunnel.log''',
         '        $tErr = Join-Path $logDir ''tunnel.error.log''',
+        '        if (-not (Invoke-BoundedLogRotation $tOut) -and (Test-Path -LiteralPath $tOut)) { Move-Item -LiteralPath $tOut -Destination "$tOut.previous" -Force -ErrorAction SilentlyContinue }',
+        '        if (-not (Invoke-BoundedLogRotation $tErr) -and (Test-Path -LiteralPath $tErr)) { Move-Item -LiteralPath $tErr -Destination "$tErr.previous" -Force -ErrorAction SilentlyContinue }',
         '        try {',
         '            $tp = Start-Process -FilePath $nodeExe -ArgumentList (ConvertTo-WinArg $tunnelClient) -WorkingDirectory $Root -NoNewWindow -PassThru -RedirectStandardOutput $tOut -RedirectStandardError $tErr',
         '            try { $null = $tp.Handle } catch { }',
@@ -2911,6 +2974,7 @@ function Invoke-Install {
 
     $sandboxEnvPath = Join-Path $etcDir 'sandbox.env'
     $sandboxLauncherPath = Join-Path $root 'bin\morehelm-terminal-sandbox.ps1'
+    $nodeCliDest = Join-Path $root 'bin\morehelm-node.ps1'
     $sandboxValues = [ordered]@{
         MOREHELM_SANDBOX_MODE = $sandboxMode
         MOREHELM_SANDBOX_BACKEND = $sandboxBackendKey
@@ -2923,10 +2987,20 @@ function Invoke-Install {
         if ($sandboxMode -ne 'none') {
             Write-Plan "write fail-closed container sandbox launcher to $sandboxLauncherPath"
         }
+        Write-Plan "install node helper CLI at $nodeCliDest"
     } else {
         Write-MergedEnvFile -Path $sandboxEnvPath -Values $sandboxValues
         if ($sandboxMode -ne 'none') {
             Write-SandboxedTerminalLauncher -Path $sandboxLauncherPath
+        }
+        $nodeCliSrc = Join-Path $appDir 'scripts\install\morehelm-node.ps1'
+        if (-not (Test-Path -LiteralPath $nodeCliSrc -PathType Leaf) -and $PSScriptRoot) {
+            $nodeCliSrc = Join-Path $PSScriptRoot 'morehelm-node.ps1'
+        }
+        if (Test-Path -LiteralPath $nodeCliSrc -PathType Leaf) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $nodeCliDest) | Out-Null
+            Copy-Item -LiteralPath $nodeCliSrc -Destination $nodeCliDest -Force
+            Write-Detail "installed node helper CLI: $nodeCliDest"
         }
     }
 
@@ -3198,6 +3272,7 @@ function Invoke-Install {
     Write-Detail "Stop terminal:    Stop-ScheduledTask -TaskName '$TerminalTaskName'"
     if ($isHub -or $serverTaskExists) { Write-Detail "Start server:     Start-ScheduledTask -TaskName '$ServerTaskName'" }
     Write-Detail "Start terminal:   Start-ScheduledTask -TaskName '$TerminalTaskName'"
+    Write-Detail "Node helper CLI:  powershell -NoProfile -ExecutionPolicy Bypass -File `"$nodeCliDest`" status|doctor|logs|restart"
     if ($isHub -or $serverTaskExists) {
         $updateScript = Join-Path $appDir 'scripts\update\update.ps1'
         Write-Detail "Safe update:      powershell -NoProfile -ExecutionPolicy Bypass -File `"$updateScript`""
@@ -3235,11 +3310,24 @@ function Invoke-Install {
                 } catch { }
             }
             try {
-                if ($isTunnelNode) {
-                    $claimBody = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; transport = 'tunnel'; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
-                } else {
-                    $claimBody = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload } | ConvertTo-Json -Compress -Depth 4
+                $machineIdPath = Join-Path $etcDir 'machine.id'
+                $machineId = ''
+                if (Test-Path -LiteralPath $machineIdPath) {
+                    $machineId = (Get-Content -LiteralPath $machineIdPath -Raw -ErrorAction SilentlyContinue)
+                    if ($machineId) { $machineId = $machineId.Trim() }
                 }
+                if (-not $machineId) {
+                    # Random on purpose: the hub lets whoever holds it replace this device.
+                    $machineId = [guid]::NewGuid().ToString()
+                    Write-ProtectedTextFile -Path $machineIdPath -Lines @($machineId)
+                }
+                if ($isTunnelNode) {
+                    $claimBody = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; transport = 'tunnel'; sandbox = $sandboxPayload }
+                } else {
+                    $claimBody = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload }
+                }
+                if ($machineId) { $claimBody['machineId'] = $machineId }
+                $claimBody = $claimBody | ConvertTo-Json -Compress -Depth 4
                 $claimParams = @{
                     Method = 'Post'
                     Uri = ($Hub.TrimEnd('/') + '/api/pair/claim')
