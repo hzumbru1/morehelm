@@ -195,6 +195,58 @@ impl Drop for TempCaptureFile {
     }
 }
 
+/// Encode a top-down 32-bit BGRA pixel buffer (from Win32 `GetDIBits`) as an RGBA PNG.
+pub fn bgra_to_rgba_png(width: u32, height: u32, bgra: &[u8]) -> Result<Vec<u8>, String> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "screen dimensions overflow buffer size".to_string())?;
+    if width == 0 || height == 0 || bgra.len() != expected {
+        return Err("invalid BGRA pixel buffer dimensions".to_string());
+    }
+    let mut rgba = Vec::with_capacity(expected);
+    for px in bgra.chunks_exact(4) {
+        rgba.push(px[2]); // R
+        rgba.push(px[1]); // G
+        rgba.push(px[0]); // B
+        rgba.push(255); // opaque screen pixel
+    }
+    let mut out = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new(&mut out);
+    image::ImageEncoder::write_image(encoder, &rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|e| format!("failed to encode PNG screenshot: {e}"))?;
+    Ok(out)
+}
+
+/// Map a pixel coordinate in `0..screen_size` to Win32 `SendInput` absolute `0..=65535` space.
+pub fn normalize_windows_absolute_coord(pos: f64, screen_size: i32) -> i32 {
+    if screen_size <= 1 || !pos.is_finite() {
+        return 0;
+    }
+    let max_idx = (screen_size - 1) as f64;
+    let clamped = pos.clamp(0.0, max_idx);
+    ((clamped * 65_535.0) / max_idx).round() as i32
+}
+
+/// One thing to press when typing on Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keystroke {
+    Virtual(u16),
+    Unicode(u16),
+}
+
+/// Many apps ignore a newline or tab sent as a character, so press Enter and Tab.
+pub fn windows_keystrokes(text: &str) -> Vec<Keystroke> {
+    text.replace("\r\n", "\n")
+        .encode_utf16()
+        .map(|unit| match unit {
+            0x0A | 0x0D => Keystroke::Virtual(0x0D),
+            0x09 => Keystroke::Virtual(0x09),
+            other => Keystroke::Unicode(other),
+        })
+        .collect()
+}
+
 pub fn query_capabilities() -> NativeDesktopCapabilities {
     #[cfg(target_os = "macos")]
     {
@@ -211,8 +263,8 @@ pub fn query_capabilities() -> NativeDesktopCapabilities {
     {
         NativeDesktopCapabilities {
             platform: "windows",
-            capture_supported: false,
-            input_supported: false,
+            capture_supported: true,
+            input_supported: true,
             screen_recording_granted: true,
             accessibility_granted: true,
         }
@@ -408,17 +460,389 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+mod platform {
+    use super::{
+        bgra_to_rgba_png, normalize_windows_absolute_coord, windows_keystrokes, Keystroke,
+        MouseButton, NativeInputAction,
+    };
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::path::Path;
+    use std::ptr;
+
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
+    const SRCCOPY: u32 = 0x00CC_0020;
+    const CAPTUREBLT: u32 = 0x4000_0000;
+    const BI_RGB: u32 = 0;
+    const DIB_RGB_COLORS: u32 = 0;
+
+    const INPUT_MOUSE: u32 = 0;
+    const INPUT_KEYBOARD: u32 = 1;
+    const MOUSEEVENTF_MOVE: u32 = 0x0001;
+    const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+    const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+    const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
+    const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+    const MOUSEEVENTF_MIDDLEDOWN: u32 = 0x0020;
+    const MOUSEEVENTF_MIDDLEUP: u32 = 0x0040;
+    const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+    const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
+    const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const KEYEVENTF_UNICODE: u32 = 0x0004;
+
+    #[repr(C)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[repr(C)]
+    struct BitmapInfo {
+        bmi_header: BitmapInfoHeader,
+        bmi_colors: [u32; 1],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MouseInput {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KeybdInput {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    union InputUnion {
+        mi: MouseInput,
+        ki: KeybdInput,
+        // Ensure union size matches Win32 HARDWAREINPUT/MOUSEINPUT on 64-bit.
+        _pad: [usize; 4],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Input {
+        r#type: u32,
+        u: InputUnion,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(index: i32) -> i32;
+        fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+        fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
+        fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+        fn DeleteDC(hdc: *mut c_void) -> i32;
+        fn CreateCompatibleBitmap(hdc: *mut c_void, cx: i32, cy: i32) -> *mut c_void;
+        fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
+        fn DeleteObject(ho: *mut c_void) -> i32;
+        fn BitBlt(
+            hdc: *mut c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            hdc_src: *mut c_void,
+            x1: i32,
+            y1: i32,
+            rop: u32,
+        ) -> i32;
+        fn GetDIBits(
+            hdc: *mut c_void,
+            hbm: *mut c_void,
+            start: u32,
+            c_lines: u32,
+            lpv_bits: *mut c_void,
+            lpbmi: *mut BitmapInfo,
+            usage: u32,
+        ) -> i32;
+    }
+
+    struct ScreenDc(*mut c_void);
+    impl Drop for ScreenDc {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: Releases DC acquired from GetDC(NULL).
+                unsafe {
+                    ReleaseDC(ptr::null_mut(), self.0);
+                }
+            }
+        }
+    }
+
+    struct MemDc(*mut c_void);
+    impl Drop for MemDc {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: Deletes memory DC created by CreateCompatibleDC.
+                unsafe {
+                    DeleteDC(self.0);
+                }
+            }
+        }
+    }
+
+    struct GdiObj(*mut c_void);
+    impl Drop for GdiObj {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: Deletes GDI bitmap created by CreateCompatibleBitmap.
+                unsafe {
+                    DeleteObject(self.0);
+                }
+            }
+        }
+    }
+
+    pub fn capture_png(_temp_dir: &Path) -> Result<Vec<u8>, String> {
+        // SAFETY: Win32 GDI screen capture with RAII handle cleanup and bounded BGRA buffer.
+        unsafe {
+            let width = GetSystemMetrics(SM_CXSCREEN);
+            let height = GetSystemMetrics(SM_CYSCREEN);
+            if width <= 0 || height <= 0 {
+                return Err("Windows returned invalid primary display dimensions.".to_string());
+            }
+            let screen_dc = ScreenDc(GetDC(ptr::null_mut()));
+            if screen_dc.0.is_null() {
+                return Err("Failed to acquire Windows screen device context.".to_string());
+            }
+            let mem_dc = MemDc(CreateCompatibleDC(screen_dc.0));
+            if mem_dc.0.is_null() {
+                return Err("Failed to create compatible Windows memory DC.".to_string());
+            }
+            let bmp = GdiObj(CreateCompatibleBitmap(screen_dc.0, width, height));
+            if bmp.0.is_null() {
+                return Err("Failed to create compatible Windows bitmap.".to_string());
+            }
+            let prev = SelectObject(mem_dc.0, bmp.0);
+            let ok = BitBlt(
+                mem_dc.0,
+                0,
+                0,
+                width,
+                height,
+                screen_dc.0,
+                0,
+                0,
+                SRCCOPY | CAPTUREBLT,
+            );
+            // GetDIBits requires that the bitmap is not selected into a DC.
+            SelectObject(mem_dc.0, prev);
+            if ok == 0 {
+                return Err("Windows BitBlt screen capture failed.".to_string());
+            }
+            let buf_len = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|px| px.checked_mul(4))
+                .ok_or_else(|| "Windows display size overflowed capture buffer.".to_string())?;
+            let mut bgra = vec![0u8; buf_len];
+            let mut bmi = BitmapInfo {
+                bmi_header: BitmapInfoHeader {
+                    bi_size: size_of::<BitmapInfoHeader>() as u32,
+                    bi_width: width,
+                    // Negative height requests top-down DIB rows.
+                    bi_height: -height,
+                    bi_planes: 1,
+                    bi_bit_count: 32,
+                    bi_compression: BI_RGB,
+                    bi_size_image: 0,
+                    bi_x_pels_per_meter: 0,
+                    bi_y_pels_per_meter: 0,
+                    bi_clr_used: 0,
+                    bi_clr_important: 0,
+                },
+                bmi_colors: [0],
+            };
+            let scanlines = GetDIBits(
+                mem_dc.0,
+                bmp.0,
+                0,
+                height as u32,
+                bgra.as_mut_ptr() as *mut c_void,
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            if scanlines == 0 {
+                return Err("Windows GetDIBits failed to read captured pixels.".to_string());
+            }
+            bgra_to_rgba_png(width as u32, height as u32, &bgra)
+        }
+    }
+
+    fn send_inputs(inputs: &[Input]) -> Result<(), String> {
+        if inputs.is_empty() {
+            return Ok(());
+        }
+        // SAFETY: Passes valid slice of Win32 INPUT structs to SendInput.
+        let sent = unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                size_of::<Input>() as i32,
+            )
+        };
+        if sent != inputs.len() as u32 {
+            return Err(format!(
+                "Windows SendInput delivered {sent}/{} events (target window may be elevated).",
+                inputs.len()
+            ));
+        }
+        Ok(())
+    }
+
+    fn mouse_input(dx: i32, dy: i32, mouse_data: u32, dw_flags: u32) -> Input {
+        Input {
+            r#type: INPUT_MOUSE,
+            u: InputUnion {
+                mi: MouseInput {
+                    dx,
+                    dy,
+                    mouse_data,
+                    dw_flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        }
+    }
+
+    fn key_input(stroke: Keystroke, key_up: bool) -> Input {
+        let (w_vk, w_scan, mut dw_flags) = match stroke {
+            Keystroke::Virtual(vk) => (vk, 0, 0),
+            Keystroke::Unicode(unit) => (0, unit, KEYEVENTF_UNICODE),
+        };
+        if key_up {
+            dw_flags |= KEYEVENTF_KEYUP;
+        }
+        Input {
+            r#type: INPUT_KEYBOARD,
+            u: InputUnion {
+                ki: KeybdInput {
+                    w_vk,
+                    w_scan,
+                    dw_flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        }
+    }
+
+    pub fn dispatch_input(action: &NativeInputAction) -> Result<(), String> {
+        // SAFETY: Reads primary screen dimensions for SendInput normalization.
+        let (screen_w, screen_h) = unsafe {
+            (
+                GetSystemMetrics(SM_CXSCREEN),
+                GetSystemMetrics(SM_CYSCREEN),
+            )
+        };
+        match action {
+            NativeInputAction::Move { x, y } => {
+                let dx = normalize_windows_absolute_coord(*x, screen_w);
+                let dy = normalize_windows_absolute_coord(*y, screen_h);
+                send_inputs(&[mouse_input(dx, dy, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)])
+            }
+            NativeInputAction::Click {
+                x,
+                y,
+                button,
+                double,
+            } => {
+                let dx = normalize_windows_absolute_coord(*x, screen_w);
+                let dy = normalize_windows_absolute_coord(*y, screen_h);
+                let (down, up) = match button {
+                    MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+                    MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+                    MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+                };
+                let mut batch = vec![mouse_input(
+                    dx,
+                    dy,
+                    0,
+                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+                )];
+                let clicks = if *double { 2 } else { 1 };
+                for _ in 0..clicks {
+                    batch.push(mouse_input(dx, dy, 0, down));
+                    batch.push(mouse_input(dx, dy, 0, up));
+                }
+                send_inputs(&batch)
+            }
+            NativeInputAction::Scroll {
+                x,
+                y,
+                delta_x,
+                delta_y,
+            } => {
+                let dx = normalize_windows_absolute_coord(*x, screen_w);
+                let dy = normalize_windows_absolute_coord(*y, screen_h);
+                let mut batch = vec![mouse_input(
+                    dx,
+                    dy,
+                    0,
+                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+                )];
+                if *delta_y != 0 {
+                    batch.push(mouse_input(dx, dy, (*delta_y) as u32, MOUSEEVENTF_WHEEL));
+                }
+                if *delta_x != 0 {
+                    batch.push(mouse_input(dx, dy, (*delta_x) as u32, MOUSEEVENTF_HWHEEL));
+                }
+                send_inputs(&batch)
+            }
+            NativeInputAction::TypeText { text } => {
+                let mut batch = Vec::with_capacity(text.len() * 2);
+                for stroke in windows_keystrokes(text) {
+                    batch.push(key_input(stroke, false));
+                    batch.push(key_input(stroke, true));
+                }
+                send_inputs(&batch)
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod platform {
     use super::NativeInputAction;
     use std::path::Path;
 
     pub fn capture_png(_temp_dir: &Path) -> Result<Vec<u8>, String> {
-        Err("Native Rust screen capture is currently enabled on macOS; Windows and Linux capture will follow in the next #149 slice.".to_string())
+        Err("Native Rust screen capture is currently enabled on macOS and Windows; Linux portal capture will follow in the next #149 slice.".to_string())
     }
 
     pub fn dispatch_input(_action: &NativeInputAction) -> Result<(), String> {
-        Err("Native Rust desktop input is currently enabled on macOS; Windows and Linux input will follow in the next #149 slice.".to_string())
+        Err("Native Rust desktop input is currently enabled on macOS and Windows; Linux portal input will follow in the next #149 slice.".to_string())
     }
 }
 
@@ -529,5 +953,37 @@ mod tests {
         };
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bgra_to_rgba_png_encodes_valid_png_and_rejects_bad_buffers() {
+        // 2x1 BGRA image: red (0,0,255,255) and blue (255,0,0,255).
+        let bgra = vec![0, 0, 255, 255, 255, 0, 0, 255];
+        let png = bgra_to_rgba_png(2, 1, &bgra).unwrap();
+        assert_eq!(parse_and_validate_png(&png).unwrap(), (2, 1));
+        assert!(bgra_to_rgba_png(2, 2, &bgra).is_err());
+        assert!(bgra_to_rgba_png(0, 1, &[]).is_err());
+    }
+
+    #[test]
+    fn windows_absolute_coord_normalizes_and_clamps_cleanly() {
+        assert_eq!(normalize_windows_absolute_coord(0.0, 1920), 0);
+        assert_eq!(normalize_windows_absolute_coord(1919.0, 1920), 65_535);
+        assert_eq!(normalize_windows_absolute_coord(9999.0, 1920), 65_535);
+        assert_eq!(normalize_windows_absolute_coord(-50.0, 1920), 0);
+        assert_eq!(normalize_windows_absolute_coord(10.0, 1), 0);
+    }
+
+    #[test]
+    fn newlines_and_tabs_are_typed_as_key_presses() {
+        assert_eq!(
+            windows_keystrokes("a\r\n\tb"),
+            vec![
+                Keystroke::Unicode(u16::from(b'a')),
+                Keystroke::Virtual(0x0D),
+                Keystroke::Virtual(0x09),
+                Keystroke::Unicode(u16::from(b'b')),
+            ]
+        );
     }
 }
