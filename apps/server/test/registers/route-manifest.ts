@@ -132,6 +132,12 @@ export const ROUTE_MANIFEST: readonly RouteDeclaration[] = [
   session('GET', '/api/devices/:id/files/content', 'Files and git on the caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:id/files/download', 'Raw binary file download on the caller\'s own device through the device-use gate.'),
 
+  // routes/device-file-ops.ts
+  session('POST', '/api/devices/:id/files/upload', 'Bounded file upload on the caller\'s own open-terminal device through the writable device-use gate.'),
+  session('POST', '/api/devices/:id/files/mkdir', 'Folder creation on the caller\'s own open-terminal device through the writable device-use gate.'),
+  session('POST', '/api/devices/:id/files/rename', 'File or folder rename on the caller\'s own open-terminal device through the writable device-use gate.'),
+  session('DELETE', '/api/devices/:id/files', 'File or folder deletion on the caller\'s own open-terminal device through the writable device-use gate.'),
+
   // routes/code-tools.ts
   session('PUT', '/api/devices/:id/files/content', 'Files and git on the caller\'s own device through the device-use gate.'),
   session('GET', '/api/devices/:id/git/refs', 'Files and git on the caller\'s own device through the device-use gate.'),

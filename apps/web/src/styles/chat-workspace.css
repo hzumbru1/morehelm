@@ -2947,6 +2947,69 @@
   padding: var(--btn-sm-pad-y) var(--btn-sm-pad-x);
 }
 
+.files-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--btn-gap);
+}
+
+.files-op-banner {
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--layer-01);
+}
+
+.files-filter-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--border);
+  background: var(--layer-01);
+}
+
+.files-filter-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+
+.files-dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.file-entry-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-width: 0;
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.file-entry-row:hover {
+  background: var(--layer-hover);
+}
+
+.file-entry-row.selected,
+.file-entry-row.selected:hover {
+  background: var(--selected);
+  border-left-color: var(--accent);
+}
+
+.file-entry-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding-right: var(--space-1);
+}
+
 .path-form {
   display: flex;
   gap: var(--btn-gap);
@@ -2982,16 +3045,16 @@
 
 .file-entry {
   display: flex;
-  flex: none;
+  flex-grow: 1;
+  flex-shrink: 0;
+  flex-basis: 0;
+  min-width: 0;
   align-items: baseline;
   gap: var(--space-2);
-  width: 100%;
   text-align: left;
   overflow: hidden;
   background: transparent;
   border: 0;
-  border-left: 3px solid transparent;
-  border-bottom: 1px solid var(--border-hairline);
   border-radius: var(--radius);
   padding: var(--row-pad-y) var(--row-pad-x);
   font-family: var(--font-mono);
@@ -3000,16 +3063,12 @@
 }
 
 .file-entry:hover {
-  background: var(--layer-hover);
-  border-color: var(--border-hairline);
-  border-left-color: transparent;
+  background: transparent;
 }
 
 .file-entry.selected,
 .file-entry.selected:hover {
-  background: var(--selected);
-  border-color: var(--border-hairline);
-  border-left-color: var(--accent);
+  background: transparent;
   color: var(--on-accent-container);
 }
 
