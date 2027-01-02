@@ -458,8 +458,26 @@ pub fn native_desktop_input(
     action: NativeInputAction,
 ) -> Result<(), String> {
     crate::local_agent::assert_authorized_caller(&app, &window)?;
-    validate_input_action(&action)?;
-    platform::dispatch_input(&action)
+    dispatch_input_internal(&action)
+}
+
+pub(crate) fn capture_screen_internal() -> Result<NativeScreenCapture, String> {
+    let dir = std::env::temp_dir().join("morehelm-native-capture");
+    let png = platform::capture_png(&dir)?;
+    let (width, height) = parse_and_validate_png(&png)?;
+    let bytes = png.len();
+    Ok(NativeScreenCapture {
+        width,
+        height,
+        mime_type: "image/png",
+        data_base64: encode_base64(&png),
+        bytes,
+    })
+}
+
+pub(crate) fn dispatch_input_internal(action: &NativeInputAction) -> Result<(), String> {
+    validate_input_action(action)?;
+    platform::dispatch_input(action)
 }
 
 #[cfg(test)]
