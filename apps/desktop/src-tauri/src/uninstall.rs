@@ -191,12 +191,13 @@ foreach ($t in $tasks) {
   }
 }
 if ($needsElev.Count -gt 0) {
-  $h = Join-Path $env:TEMP ("morehelm-rm-tasks-$PID.ps1")
-  Set-Content -LiteralPath $h -Encoding UTF8 -Value "param([string[]]`$N)`nforeach (`$t in `$N) { Stop-ScheduledTask -TaskName `$t -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName `$t -Confirm:`$false -ErrorAction SilentlyContinue }"
-  try {
-    Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList (@('-NoProfile','-ExecutionPolicy','Bypass','-File',$h,'-N') + $needsElev)
-  } finally {
-    Remove-Item -LiteralPath $h -Force -ErrorAction SilentlyContinue
+  $allowed = @('MoreHelm Node Tunnel', 'MoreHelm Open Terminal')
+  $safe = @($needsElev | Where-Object { $allowed -contains $_ })
+  if ($safe.Count -gt 0) {
+    $q = ($safe | ForEach-Object { "'$_'" }) -join ', '
+    $cmd = "foreach (`$t in @($q)) { Stop-ScheduledTask -TaskName `$t -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName `$t -Confirm:`$false -ErrorAction SilentlyContinue }"
+    $enc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cmd))
+    Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand',$enc)
   }
 }
 $startup = [Environment]::GetFolderPath('Startup')

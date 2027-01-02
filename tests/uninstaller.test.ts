@@ -59,6 +59,8 @@ test('uninstall.ps1 supports node/app/all scopes, UAC task cleanup fallback, Sta
   assert.match(ps1, /MoreHelm Node Tunnel/)
   assert.match(ps1, /MoreHelm Open Terminal/)
   assert.match(ps1, /-Verb RunAs/)
+  assert.match(ps1, /-EncodedCommand/)
+  assert.doesNotMatch(ps1, /\$env:TEMP/, 'elevated cleanup must not write a mutable script to TEMP')
   assert.match(ps1, /MoreHelm Node Tunnel\.vbs/)
   assert.match(ps1, /UninstallString/)
   assert.match(ps1, /Refusing to purge unsafe prefix/)

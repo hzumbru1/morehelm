@@ -64,23 +64,15 @@ if (-not $Yes -and -not $DryRun) {
 function Remove-MoreHelmTasksElevated {
   param([string[]]$TaskNames)
   if (-not $TaskNames -or $TaskNames.Count -eq 0) { return }
-  $helperPath = Join-Path $env:TEMP ("morehelm-uninstall-tasks-{0}.ps1" -f $PID)
-  $helperBody = @'
-param([string[]]$TaskNames)
-foreach ($name in $TaskNames) {
-  Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-  Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
-}
-'@
-  try {
-    Set-Content -LiteralPath $helperPath -Value $helperBody -Encoding UTF8
-    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $helperPath, '-TaskNames') + $TaskNames
-    $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -Verb RunAs -Wait -PassThru
-    if ($proc.ExitCode -ne 0) {
-      Write-Warning "Elevated task cleanup exited with code $($proc.ExitCode)."
-    }
-  } finally {
-    Remove-Item -LiteralPath $helperPath -Force -ErrorAction SilentlyContinue
+  $allowed = @('MoreHelm Node Tunnel', 'MoreHelm Open Terminal', 'MoreHelm Server')
+  $safeNames = @($TaskNames | Where-Object { $allowed -contains $_ })
+  if ($safeNames.Count -eq 0) { return }
+  $quoted = ($safeNames | ForEach-Object { "'$_'" }) -join ', '
+  $script = "foreach (`$name in @($quoted)) { Stop-ScheduledTask -TaskName `$name -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName `$name -Confirm:`$false -ErrorAction SilentlyContinue }"
+  $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($script))
+  $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded) -Verb RunAs -Wait -PassThru
+  if ($proc.ExitCode -ne 0) {
+    Write-Warning "Elevated task cleanup exited with code $($proc.ExitCode)."
   }
 }
 
