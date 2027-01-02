@@ -1,4 +1,8 @@
-import { deviceFileDownloadUrl } from './api.js'
+/** Saving a file from a paired device to this computer. No imports, so tests can load it. */
+
+export function deviceFileDownloadUrl(deviceId: string, path: string): string {
+  return `/api/devices/${encodeURIComponent(deviceId)}/files/download?path=${encodeURIComponent(path)}`
+}
 
 /** Extract a clean display filename from a POSIX or Windows file path. */
 export function fileNameFromPath(filePath: string): string {
@@ -18,13 +22,22 @@ export function isBinaryFilePreviewError(message: string): boolean {
   )
 }
 
-/** Trigger a browser download for any workspace file on a paired `open-terminal` device. */
-export function triggerDeviceFileDownload(deviceId: string, filePath: string): void {
-  const a = document.createElement('a')
-  a.href = deviceFileDownloadUrl(deviceId, filePath)
-  a.download = fileNameFromPath(filePath)
-  a.rel = 'noopener'
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
+/** The file's bytes, or an error carrying the hub's message. */
+export async function fetchDeviceFile(url: string, fetchImpl: typeof fetch = fetch): Promise<Blob> {
+  const response = await fetchImpl(url, { credentials: 'same-origin' })
+  if (response.ok) return response.blob()
+  const body = (await response.json().catch(() => null)) as { error?: unknown } | null
+  throw new Error(typeof body?.error === 'string' ? body.error : `download failed (${response.status})`)
+}
+
+export async function downloadDeviceFile(deviceId: string, filePath: string): Promise<void> {
+  const blob = await fetchDeviceFile(deviceFileDownloadUrl(deviceId, filePath))
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileNameFromPath(filePath)
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
 }

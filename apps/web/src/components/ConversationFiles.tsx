@@ -9,8 +9,9 @@ import {
 } from '../api.js'
 import type { DeviceFileContent, DeviceFileEntry } from '../api.js'
 import { FileView } from './FileView.js'
-import { fileNameFromPath, isBinaryFilePreviewError, triggerDeviceFileDownload } from '../device-file-download.js'
-import { Banner, Button, EmptyState, Tag } from '../ui/index.js'
+import { fileNameFromPath, isBinaryFilePreviewError } from '../device-file-download.js'
+import { DeviceFileDownload } from './DeviceFileDownload.js'
+import { Banner, EmptyState, Tag } from '../ui/index.js'
 
 /**
  * File tree for one conversation's workspace, scoped to the conversation's
@@ -193,25 +194,20 @@ export function ConversationFiles({
               </span>
               {file?.truncated ? <Tag tone="warn">truncated</Tag> : null}
               <span className="spacer" />
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => triggerDeviceFileDownload(device.id, selectedPath)}
-              >
-                Download
-              </Button>
+              <DeviceFileDownload key={selectedPath} deviceId={device.id} path={selectedPath} />
             </div>
             {fileError && isBinaryFilePreviewError(fileError) ? (
               <EmptyState
                 title="Binary file"
                 description="Preview isn't available for this file type, but you can download it directly to this computer."
                 action={
-                  <Button
-                    variant="primary"
-                    onClick={() => triggerDeviceFileDownload(device.id, selectedPath)}
-                  >
-                    Download {fileNameFromPath(selectedPath)}
-                  </Button>
+                  <DeviceFileDownload
+                      key={selectedPath}
+                      primary
+                      deviceId={device.id}
+                      path={selectedPath}
+                      label={`Download ${fileNameFromPath(selectedPath)}`}
+                    />
                 }
                 className="compact-empty"
               />

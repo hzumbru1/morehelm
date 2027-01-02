@@ -1090,11 +1090,6 @@ export function readDeviceFile(deviceId: string, path: string): Promise<DeviceFi
   ).then((data) => normalizeContent(data, path))
 }
 
-/** `GET /api/devices/:id/files/download?path=` — direct raw binary download URL for a remote device file. */
-export function deviceFileDownloadUrl(deviceId: string, path: string): string {
-  return `/api/devices/${encodeURIComponent(deviceId)}/files/download?path=${encodeURIComponent(path)}`
-}
-
 /**
  * Race a promise against a deadline. The underlying work is not cancelled;
  * the race only stops waiting for it, so a caller stuck on a never-settling
