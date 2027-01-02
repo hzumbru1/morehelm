@@ -1590,8 +1590,8 @@ describe('offline queue', () => {
     } finally {
       await harness.app.close()
       await db.close()
-      await rm(nonGitDir, { recursive: true, force: true })
-      await rm(gitRepoDir, { recursive: true, force: true })
+      await rm(nonGitDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+      await rm(gitRepoDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   })
 })
