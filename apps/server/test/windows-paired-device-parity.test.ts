@@ -19,7 +19,6 @@ import {
   resolveHubSpawn,
 } from '../src/mcp-check.js'
 import type { McpServerDefinition } from '../src/mcp.js'
-import { terminalInput } from '../src/project-commands.js'
 import { resetRateLimits } from '../src/rate-limit.js'
 import { ALLOW_REGISTRATION_ENV } from '../src/routes/auth.js'
 import {
@@ -70,8 +69,8 @@ describe('deviceGit Windows & POSIX parity', () => {
     expect(script).toContain('$env:MH_ROOT')
     expect(script).toContain('$env:MH_A0')
     expect(script).toContain('$env:MH_A1')
-    expect(script).toContain('& git @gitArgs')
-    expect(script).toContain('exit $LASTEXITCODE')
+    expect(script).toContain("Invoke-Native 'git' $gitArgs")
+    expect(script).toContain("exit (Invoke-Native 'git'")
     expect(script).not.toContain('/dev/null')
     expect(script).not.toContain('calc.exe')
     expect(script).not.toContain('Remove-Item')
@@ -425,26 +424,8 @@ describe('mcp-check Windows & POSIX parity', () => {
   })
 })
 
-describe('project-commands terminalInput Windows PowerShell parity', () => {
-  it('emits PowerShell 5.1-safe chaining without && when targeting Windows', () => {
-    const basic = terminalInput('D:\\work\\my site', 'npm test', { isWindows: true })
-    expect(basic).toBe("Set-Location -LiteralPath 'D:\\work\\my site'; if ($?) { npm test }\r")
-    expect(basic).not.toContain('&&')
-
-    const withQuote = terminalInput("D:\\work\\it's here", 'npm test', { isWindows: true })
-    expect(withQuote).toBe("Set-Location -LiteralPath 'D:\\work\\it''s here'; if ($?) { npm test }\r")
-
-    const withComment = terminalInput('D:\\work', 'npm test # all', { isWindows: true })
-    expect(withComment).toBe("Set-Location -LiteralPath 'D:\\work'; if ($?) { npm test # all\r }\r")
-  })
-
-  it('rejects dangerous characters in Windows paths for PowerShell mode', () => {
-    for (const bad of ['D:\\%TEMP%', 'D:\\$env:USER', 'D:\\foo`bar', 'D:\\a"b', 'D:\\a\nb', 'D:\\a\u202eb']) {
-      expect(() => terminalInput(bad, 'npm test', { isWindows: true }), bad).toThrow()
-    }
-  })
-
-  it('dispatches PowerShell-safe command via conversations route when device is Windows', async () => {
+describe('project-commands on a Windows device', () => {
+  it('types a cmd.exe command, the shell a Windows terminal starts', async () => {
     process.env[ALLOW_REGISTRATION_ENV] = 'true'
     process.env[INSTANCE_SECRET_KEY_ENV] = '66'.repeat(32)
     resetRateLimits()
@@ -495,7 +476,7 @@ describe('project-commands terminalInput Windows PowerShell parity', () => {
       const res = await call('POST', `/api/conversations/${chat.id}/commands/${cmdId}`, {})
       expect(res.statusCode, res.body).toBe(200)
       expect(res.json()).toEqual({
-        input: "Set-Location -LiteralPath 'D:\\work\\site'; if ($?) { npm test }\r",
+        input: 'pushd "D:\\work\\site" && (npm test)\r',
       })
     } finally {
       await new Promise<void>((resolve) => ot.close(() => resolve()))

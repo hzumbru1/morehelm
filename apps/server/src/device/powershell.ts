@@ -19,3 +19,23 @@ export function powerShellCommandArgs(script: string): string[] {
 export function powerShellCommandLine(script: string): string {
   return `powershell.exe ${powerShellCommandArgs(script).join(' ')}`
 }
+
+/**
+ * Start a program with exactly these arguments. PowerShell 5.1's own `&` leaves
+ * embedded quotes unescaped, which can split one value into several options.
+ * The program inherits the console, so its output still reaches the caller.
+ */
+export const INVOKE_NATIVE_PS = [
+  'function Invoke-Native([string]$File, [string[]]$Argv, [string]$InputText) {',
+  '  $psi = New-Object System.Diagnostics.ProcessStartInfo',
+  '  $psi.FileName = $File',
+  '  $psi.UseShellExecute = $false',
+  `  $psi.Arguments = (@($Argv | ForEach-Object { '"' + (($_ -replace '(\\\\*)"', '$1$1\\"') -replace '(\\\\+)$', '$1$1') + '"' })) -join ' '`,
+  "  $feed = $PSBoundParameters.ContainsKey('InputText')",
+  '  $psi.RedirectStandardInput = $feed',
+  '  $p = [System.Diagnostics.Process]::Start($psi)',
+  '  if ($feed) { $p.StandardInput.Write($InputText); $p.StandardInput.Close() }',
+  '  $p.WaitForExit()',
+  '  return $p.ExitCode',
+  '}',
+].join('\n')

@@ -59,26 +59,13 @@ export function parseCommandList(value: unknown, previous: ProjectCommand[], use
 }
 
 /**
- * The line to type, built so a failed folder change runs nothing.
- *
- * When `options.isWindows` is true (detected via `detectOpenTerminalIsWindows`),
- * emits PowerShell 5.1-safe chaining (`Set-Location -LiteralPath '...'; if ($?) { ... }`)
- * instead of `&&` (which Windows PowerShell 5.1 rejects). Otherwise keeps `cmd.exe`
- * `pushd` for Windows drive/UNC paths and POSIX `cd` for POSIX paths.
+ * The line to type, built so a failed folder change runs nothing. A Windows
+ * device's terminal is `%ComSpec%`, so cmd.exe (Open Terminal and device/local.ts
+ * alike), where `pushd` also switches drive and accepts a network share.
  */
-export function terminalInput(
-  cwd: string,
-  command: string,
-  options?: { isWindows?: boolean },
-): string {
-  if (options?.isWindows) {
-    if (/["$`%\r\n\0]/.test(cwd) || UNSEEN.test(cwd)) {
-      throw new BadRequestError('the folder path contains characters a command cannot use')
-    }
-    const folder = `'${cwd.replace(/'/g, "''")}'`
-    // A `#` comment would swallow the closing brace.
-    return `Set-Location -LiteralPath ${folder}; if ($?) { ${command}${command.includes('#') ? '\r' : ''} }\r`
-  }
+// shortcut: a Windows terminal switched to Windows PowerShell 5 rejects `&&`
+// and runs nothing; ask the device for its shell if one ships with PowerShell.
+export function terminalInput(cwd: string, command: string): string {
   if (/^([A-Za-z]:|\\\\)/.test(cwd)) {
     // Double quotes, refusing what a shell still expands inside them.
     if (/["$`%\r\n\0]/.test(cwd) || UNSEEN.test(cwd)) {

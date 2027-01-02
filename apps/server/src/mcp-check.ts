@@ -13,7 +13,7 @@ import {
   sendOpenTerminalInput,
   type OpenTerminalConfig,
 } from './device/open-terminal.js'
-import { powerShellCommandArgs, powerShellCommandLine } from './device/powershell.js'
+import { INVOKE_NATIVE_PS, powerShellCommandArgs, powerShellCommandLine } from './device/powershell.js'
 import { detectOpenTerminalIsWindows } from './device/remote-scan.js'
 import type { McpServerDefinition } from './mcp.js'
 import { ssrfSafeFetch, type DnsLookupFn } from './ssrf.js'
@@ -149,8 +149,8 @@ export function buildDeviceMcpPostCommand(isWindows: boolean): string {
   }
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    `$env:MOREHELM_HEADERS | & curl.exe -sS -g -i -m ${HTTP_SECONDS} -H '@-' --data-binary ([string]$env:MOREHELM_BODY) ([string]$env:MOREHELM_URL)`,
-    'exit $LASTEXITCODE',
+    INVOKE_NATIVE_PS,
+    `exit (Invoke-Native 'curl.exe' @('-sS', '-g', '-i', '-m', '${HTTP_SECONDS}', '-H', '@-', '--data-binary', [string]$env:MOREHELM_BODY, [string]$env:MOREHELM_URL) -InputText ([string]$env:MOREHELM_HEADERS))`,
   ].join('\n')
   return powerShellCommandLine(script)
 }

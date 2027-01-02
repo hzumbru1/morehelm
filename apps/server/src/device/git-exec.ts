@@ -4,7 +4,7 @@ import { BadRequestError, ForbiddenError } from '../tenancy.js'
 import { runLocalRepoGit } from './git-local.js'
 import { isLocalExecutionAllowed, LOCAL_EXECUTION_DISABLED } from './local.js'
 import { parseOpenTerminalConfig, runOpenTerminalCommand } from './open-terminal.js'
-import { powerShellCommandLine } from './powershell.js'
+import { INVOKE_NATIVE_PS, powerShellCommandLine } from './powershell.js'
 import { detectOpenTerminalIsWindows } from './remote-scan.js'
 
 export interface GitRun {
@@ -51,9 +51,9 @@ export function buildDeviceGitCommand(
     ]
     const script = [
       "$ErrorActionPreference = 'Stop'",
+      INVOKE_NATIVE_PS,
       `$gitArgs = @(${fixedArgs.join(', ')})`,
-      '& git @gitArgs',
-      'exit $LASTEXITCODE',
+      "exit (Invoke-Native 'git' $gitArgs)",
     ].join('\n')
     return { command: powerShellCommandLine(script), env }
   }
