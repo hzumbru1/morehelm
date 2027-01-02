@@ -137,7 +137,7 @@ describe('operational readiness and metrics endpoints (/api/ready, /api/metrics)
     }
   })
 
-  it('enforces auth and RBAC on GET /api/metrics (401 anonymous, 403 member, 200 owner/admin, 200 valid Bearer token)', async () => {
+  it('enforces auth and RBAC on GET /api/metrics (401 anonymous, 403 member, 200 server admin, 403 workspace admin, 200 valid Bearer token)', async () => {
     const prevToken = process.env[METRICS_TOKEN_ENV]
     const metricsToken = 'mh_metrics_test_token_9f8e7d6c5b4a3210'
     process.env[METRICS_TOKEN_ENV] = metricsToken
@@ -252,13 +252,13 @@ describe('operational readiness and metrics endpoints (/api/ready, /api/metrics)
       expect(ownerRes.body).not.toContain('user-secret-id-456')
       expect(ownerRes.body).not.toContain('Alice')
 
-      // 5. Admin -> 200
+      // 5. A workspace admin who does not run the server -> 403: these numbers cover every workspace.
       const adminRes = await app.inject({
         method: 'GET',
         url: '/api/metrics',
         headers: { cookie: adminCookie },
       })
-      expect(adminRes.statusCode).toBe(200)
+      expect(adminRes.statusCode).toBe(403)
 
       // 6. Valid MOREHELM_METRICS_TOKEN Bearer header (no session cookie) -> 200
       const tokenRes = await app.inject({

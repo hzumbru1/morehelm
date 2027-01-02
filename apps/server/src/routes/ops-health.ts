@@ -6,18 +6,18 @@
  *                      never leaks DB error messages or hostnames).
  *   GET /api/metrics — rate-limited operational metrics gated by either a
  *                      constant-time `MOREHELM_METRICS_TOKEN` Bearer header or
- *                      an authenticated owner/admin session (`401` anonymous,
- *                      `403` plain member). Never returns secrets, emails,
+ *                      the server administrator's session (`401` anonymous,
+ *                      `403` anyone else). Never returns secrets, emails,
  *                      device IDs, or tenant PII.
  */
 import { createHash, timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { Role } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import type { NodeTunnelManager } from '../device/node-tunnel-manager.js'
 import { enforceRateLimit } from '../rate-limit.js'
 import type { RunRegistry } from '../runs.js'
-import { ForbiddenError, UnauthorizedError, requireSession, sendError } from '../tenancy.js'
+import { requireInstanceAdmin } from '../settings.js'
+import { UnauthorizedError, sendError } from '../tenancy.js'
 
 export const METRICS_TOKEN_ENV = 'MOREHELM_METRICS_TOKEN'
 export const DEFAULT_DB_PROBE_TIMEOUT_MS = 1_500
@@ -78,12 +78,6 @@ function readBearerHeader(request: FastifyRequest): { present: boolean; token: s
   return { present: true, token: match ? match[1]! : null }
 }
 
-function requireRole(role: Role, allowed: readonly Role[]): void {
-  if (!allowed.includes(role)) {
-    throw new ForbiddenError('only workspace owners and admins can access operational metrics')
-  }
-}
-
 async function requireMetricsAuth(
   db: Db,
   request: FastifyRequest,
@@ -102,11 +96,8 @@ async function requireMetricsAuth(
     throw new UnauthorizedError()
   }
 
-  const session = await requireSession(db, request)
-  if (session.role !== 'owner' && session.role !== 'admin') {
-    throw new ForbiddenError('only workspace owners and admins can access operational metrics')
-  }
-  requireRole(session.role, ['owner', 'admin'])
+  // The numbers cover every workspace, and anyone who registers owns a workspace.
+  await requireInstanceAdmin(db, request)
   return { kind: 'session' }
 }
 
