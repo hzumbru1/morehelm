@@ -17,7 +17,7 @@ import type { NodeTunnelManager } from '../device/node-tunnel-manager.js'
 import { enforceRateLimit } from '../rate-limit.js'
 import type { RunRegistry } from '../runs.js'
 import { requireInstanceAdmin } from '../settings.js'
-import { UnauthorizedError, sendError } from '../tenancy.js'
+import { UnauthorizedError, requireSession, sendError } from '../tenancy.js'
 
 export const METRICS_TOKEN_ENV = 'MOREHELM_METRICS_TOKEN'
 export const DEFAULT_DB_PROBE_TIMEOUT_MS = 1_500
@@ -97,6 +97,7 @@ async function requireMetricsAuth(
   }
 
   // The numbers cover every workspace, and anyone who registers owns a workspace.
+  await requireSession(db, request)
   await requireInstanceAdmin(db, request)
   return { kind: 'session' }
 }
