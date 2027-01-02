@@ -36,7 +36,7 @@ export interface CadMcpToolDefinition {
 export const CAD_MCP_PROMPT_GUIDANCE = [
   '3D CAD design tools from "morehelm-cad" are available for this conversation:',
   '- cad_run_build123d: execute a parametric build123d Python script in an isolated --network=none sandbox to generate a live interactive 3D model artifact (.glb, .step, .stl, .3mf). Bind the final solid/part/compound to `result` and read numeric inputs from `PARAMS` so the user can adjust parameters with live sliders.',
-  '- cad_ingest_model: load an existing .step, .stp, .stl, .3mf, or .glb file from the paired device (including models just exported by SolidWorks or Autodesk Fusion/Inventor/AutoCAD MCP servers) into the interactive 3D viewer.',
+  '- cad_ingest_model: load an existing .step, .stp, .stl, .3mf, or .glb file from the paired device (including models exported by SolidWorks, Autodesk Fusion/Inventor/AutoCAD, OpenSCAD, or organic/sculptural Sculta workflows) into the interactive 3D viewer.',
   '- cad_get_model: read a model\'s current script, settings and part sizes. Call it before changing an existing model: the person may have changed a size since you last built it.',
   'After a build or import, read the result: overlaps lists parts that share volume (fix them unless one is meant to sit inside the other) and the picture shows the model from four sides. "not checked" and "none" mean exactly that, so do not claim you checked.',
   'If the model really moves (a lid on a hinge, a drawer on a slide), set `JOINTS` in the script so the person can play it, e.g. JOINTS = [{"name": "Lid", "type": "hinge", "parts": ["lid"], "origin": (0, D/2, H), "axis": (-1, 0, 0), "min": 0, "max": 110}]. Hinge limits are degrees, slide limits mm, 0 is the pose as modelled, and the first part is the main one. Check the direction: a positive hinge angle follows the right-hand rule around the axis. The viewer only shows the movement; it does not check for collisions along the way.',
@@ -150,8 +150,9 @@ export const CAD_MCP_TOOLS: readonly CadMcpToolDefinition[] = [
         },
         engine: {
           type: 'string',
-          enum: ['solidworks', 'autodesk', 'openscad', 'external'],
-          description: 'Source CAD engine that produced the file (default: external).',
+          enum: ['solidworks', 'autodesk', 'openscad', 'sculta', 'external'],
+          description:
+            'Source 3D/CAD engine that produced the file (default: external; use sculta for organic/sculptural meshes).',
         },
         artifactId: {
           type: 'string',

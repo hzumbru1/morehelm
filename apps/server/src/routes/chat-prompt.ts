@@ -71,7 +71,7 @@ export function compactionNote(event: Extract<StreamEvent, { type: 'compaction' 
 }
 
 const EXPLICIT_CAD_INTENT_RE =
-  /\b(?:3d|cad|build123d|openscad|solidworks|autodesk|autocad|fusion(?:\s*360)?|inventor|freecad|onshape|catia|rhino3d|model3d|step|stp|stl|3mf|glb|gltf|parametric|extrude|fillet|chamfer|loft|revolve|3d[\s-]*print(?:able|ing)?)\b/i
+  /\b(?:3d|cad|build123d|openscad|sculta|sculpt(?:ing|ural)?|solidworks|autodesk|autocad|fusion(?:\s*360)?|inventor|freecad|onshape|catia|rhino3d|model3d|step|stp|stl|3mf|glb|gltf|parametric|extrude|fillet|chamfer|loft|revolve|3d[\s-]*print(?:able|ing)?)\b/i
 
 const PHYSICAL_CAD_DESIGN_INTENT_RE =
   /\b(?:design|build|model|create|make|generate|draw|sketch|draft|export)\b[^.\n]{0,60}\b(?:enclosure|housing|bracket|mount|mounting\s+plate|holder|chassis|gear|spur\s+gear|pulley|flange|spacer|washer|hinge|clamp|jig|fixture|coupler|nozzle|impeller|heatsink|heat\s+sink|keycap|bushing|gasket|manifold|propeller|stator|rotor|turntable|(?:phone|laptop|tablet|monitor|desk|headphone|mic(?:rophone)?|charging|display)\s+stand|cable\s+clip|cable\s+organizer|desk\s+organizer|battery\s+tray|(?:phone|pi|raspberry\s+pi|pcb|electronics?)\s+case|(?:project|junction)\s+box)\b/i

@@ -120,6 +120,7 @@ const IMPORT_3D_ENGINES: ReadonlySet<Model3dSourceEngine> = new Set([
   'solidworks',
   'autodesk',
   'openscad',
+  'sculta',
   'external',
 ])
 
@@ -764,7 +765,7 @@ export function registerArtifactRoutes(
         let engine: Model3dSourceEngine = 'external'
         if (body.engine !== undefined) {
           if (typeof body.engine !== 'string' || !IMPORT_3D_ENGINES.has(body.engine as Model3dSourceEngine)) {
-            throw new BadRequestError('engine must be one of: solidworks, autodesk, openscad, external')
+            throw new BadRequestError('engine must be one of: solidworks, autodesk, openscad, sculta, external')
           }
           engine = body.engine as Model3dSourceEngine
         }
