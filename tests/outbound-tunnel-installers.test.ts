@@ -294,4 +294,14 @@ describe('Outbound reverse-tunnel installers, service supervision, and asset ser
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('install.ps1 uses -ErrorAction Stop on Register-ScheduledTask and elevates via RunAs on Access Denied', () => {
+    const ps1 = readRepo('scripts/install/install.ps1')
+    const idx = ps1.indexOf('Register-ScheduledTask -TaskName $TaskName')
+    assert.ok(idx > 0, 'Register-ScheduledTask block must exist')
+    const block = ps1.slice(idx, idx + 3500)
+    assert.match(block, /-ErrorAction Stop/, 'Register-ScheduledTask must use -ErrorAction Stop so CIM Access Denied enters catch')
+    assert.match(block, /-Verb RunAs/, 'catch block must attempt UAC elevation via -Verb RunAs when not elevated')
+    assert.match(block, /Install-StartupFallback/, 'must still fall back to per-user Startup folder if elevation is declined')
+  })
 })

@@ -1549,12 +1549,61 @@ function Register-MoreHelmTask {
             -Trigger $triggers `
             -Principal $principal `
             -Settings $settings `
-            -Force | Out-Null
+            -Force `
+            -ErrorAction Stop | Out-Null
         $script:StartupFallbacks.Remove($TaskName)
         Write-Detail "registered scheduled task '$TaskName'"
     } catch {
-        Write-Warn "Task Scheduler could not register '$TaskName' ($($_.Exception.Message)); falling back to per-user Startup folder."
-        Install-StartupFallback -TaskName $TaskName -PowerShellExe $PowerShellExe -Arguments $arguments -WorkingDirectory $RootPath
+        $regErr = $_.Exception.Message
+        $elevatedOk = $false
+        if (-not $isAdmin -and -not $NonInteractive) {
+            try {
+                Write-Detail "Windows will ask for administrator permission to register scheduled task '$TaskName'."
+                $helperPath = Join-Path $RootPath ("run\register-{0}.ps1" -f $safeBase)
+                $helperScript = @'
+param(
+    [Parameter(Mandatory = $true)][string]$TaskName,
+    [Parameter(Mandatory = $true)][string]$Description,
+    [Parameter(Mandatory = $true)][string]$Execute,
+    [Parameter(Mandatory = $true)][string]$Argument,
+    [Parameter(Mandatory = $true)][string]$WorkingDirectory,
+    [Parameter(Mandatory = $true)][string]$Account
+)
+$ErrorActionPreference = 'Stop'
+$action = New-ScheduledTaskAction -Execute $Execute -Argument $Argument -WorkingDirectory $WorkingDirectory
+$triggers = @(New-ScheduledTaskTrigger -AtLogOn -User $Account; New-ScheduledTaskTrigger -AtStartup)
+$principal = New-ScheduledTaskPrincipal -UserId $Account -LogonType Interactive -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -Hidden
+Register-ScheduledTask -TaskName $TaskName -Description $Description -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+'@
+                Set-Content -LiteralPath $helperPath -Value $helperScript -Encoding UTF8
+                try {
+                    $elev = Start-Process -FilePath $PowerShellExe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @(
+                        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $helperPath,
+                        '-TaskName', $TaskName,
+                        '-Description', $Description,
+                        '-Execute', $wscriptExe,
+                        '-Argument', $wscriptArgs,
+                        '-WorkingDirectory', $RootPath,
+                        '-Account', $Account
+                    )
+                    if ($elev -and $elev.ExitCode -eq 0) {
+                        $elevatedOk = $true
+                    }
+                } finally {
+                    Remove-Item -LiteralPath $helperPath -Force -ErrorAction SilentlyContinue
+                }
+            } catch {
+                $regErr = $_.Exception.Message
+            }
+        }
+        if ($elevatedOk) {
+            $script:StartupFallbacks.Remove($TaskName)
+            Write-Detail "registered scheduled task '$TaskName' (elevated)"
+        } else {
+            Write-Warn "Task Scheduler could not register '$TaskName' ($regErr); falling back to per-user Startup folder."
+            Install-StartupFallback -TaskName $TaskName -PowerShellExe $PowerShellExe -Arguments $arguments -WorkingDirectory $RootPath
+        }
     }
 }
 
