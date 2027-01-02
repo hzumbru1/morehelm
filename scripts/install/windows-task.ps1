@@ -69,6 +69,7 @@ function Write-TaskLog([string]$Message) {
     $line = ("[{0}] {1}" -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Message)
     Write-Host $line
     if ($script:launcherLogPath) {
+        [void](Invoke-BoundedLogRotation -Path $script:launcherLogPath)
         Add-Content -LiteralPath $script:launcherLogPath -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
     }
 }
@@ -309,11 +310,70 @@ function Import-HubEnvironment([string]$RootPath) {
     Write-TaskLog "loaded hub environment from $path (values not logged)"
 }
 
-# Keep one previous log per stream: Start-Process truncates its redirect
-# targets, so preserve the last run before starting a new one.
+# Bounded size-based log rotation (default: rotate when > 10 MiB, keep .1/.2/.3).
+# Symlink / ReparsePoint safe so log rotation never follows or clobbers links.
+function Invoke-BoundedLogRotation {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [long]$MaxBytes = 10485760,
+        [int]$MaxBackups = 3
+    )
+    if (-not $PSBoundParameters.ContainsKey('MaxBytes') -and -not [string]::IsNullOrWhiteSpace($env:MOREHELM_LOG_MAX_BYTES)) {
+        $parsedMax = 0L
+        if ([long]::TryParse($env:MOREHELM_LOG_MAX_BYTES.Trim(), [ref]$parsedMax) -and $parsedMax -gt 0) {
+            $MaxBytes = $parsedMax
+        }
+    }
+    if (-not $PSBoundParameters.ContainsKey('MaxBackups') -and -not [string]::IsNullOrWhiteSpace($env:MOREHELM_LOG_MAX_BACKUPS)) {
+        $parsedBackups = 0
+        if ([int]::TryParse($env:MOREHELM_LOG_MAX_BACKUPS.Trim(), [ref]$parsedBackups) -and $parsedBackups -ge 1) {
+            $MaxBackups = $parsedBackups
+        }
+    }
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item -or $item.PSIsContainer) { return $false }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+    if ($item.Length -le $MaxBytes) { return $false }
+
+    for ($idx = $MaxBackups; $idx -ge 1; $idx--) {
+        $slot = "$Path.$idx"
+        if (Test-Path -LiteralPath $slot) {
+            $slotItem = Get-Item -LiteralPath $slot -Force -ErrorAction SilentlyContinue
+            if ($null -ne $slotItem -and ($slotItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                return $false
+            }
+        }
+    }
+
+    $oldest = "$Path.$MaxBackups"
+    if (Test-Path -LiteralPath $oldest) {
+        Remove-Item -LiteralPath $oldest -Force -ErrorAction SilentlyContinue
+    }
+    for ($idx = $MaxBackups - 1; $idx -ge 1; $idx--) {
+        $src = "$Path.$idx"
+        $dst = "$Path.$($idx + 1)"
+        if (Test-Path -LiteralPath $src) {
+            Move-Item -LiteralPath $src -Destination $dst -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Move-Item -LiteralPath $Path -Destination "$Path.1" -Force -ErrorAction SilentlyContinue
+    return $true
+}
+
+# Rotate oversized logs into .1/.2/.3 first; otherwise preserve one previous run
+# because Start-Process truncates its redirect targets on launch.
 function Move-PreviousLog([string]$Path) {
+    if (Invoke-BoundedLogRotation -Path $Path) { return }
     if (Test-Path -LiteralPath $Path) {
-        Move-Item -LiteralPath $Path -Destination "$Path.previous" -Force -ErrorAction SilentlyContinue
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        if ($null -eq $item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+        $prev = "$Path.previous"
+        if (Test-Path -LiteralPath $prev) {
+            $prevItem = Get-Item -LiteralPath $prev -Force -ErrorAction SilentlyContinue
+            if ($null -ne $prevItem -and ($prevItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+        }
+        Move-Item -LiteralPath $Path -Destination $prev -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -1159,9 +1219,7 @@ try {
     $errorLogPath = Join-Path $logDirectory ("{0}.error.log" -f $Role)
     $pidPath = Join-Path $runDirectory ("{0}.pid" -f $Role)
     $script:launcherLogPath = Join-Path $logDirectory ("{0}.launcher.log" -f $Role)
-    if ((Test-Path -LiteralPath $script:launcherLogPath) -and ((Get-Item -LiteralPath $script:launcherLogPath).Length -gt 1MB)) {
-        Move-Item -LiteralPath $script:launcherLogPath -Destination "$($script:launcherLogPath).previous" -Force -ErrorAction SilentlyContinue
-    }
+    [void](Invoke-BoundedLogRotation -Path $script:launcherLogPath)
     Move-PreviousLog $logPath
     Move-PreviousLog $errorLogPath
 
