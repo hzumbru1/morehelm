@@ -150,6 +150,20 @@ const CAPTCHA_TEXT_PATTERNS: readonly RegExp[] = [
   /\bcloudflare turnstile\b/i,
   /\bhcaptcha\b/i,
   /\brecaptcha\b/i,
+  /\battention required\b/i,
+  /\bchecking if the site connection is secure\b/i,
+  /\benable javascript and cookies to continue\b/i,
+  /\bddos protection by\b/i,
+  /\bplease wait while your request is being verified\b/i,
+  /\baccess to this page has been denied\b/i,
+  /\bpardon our interruption\b/i,
+]
+
+const LOGIN_GATE_TEXT_PATTERNS: readonly RegExp[] = [
+  /\bsign in to continue\b/i,
+  /\blog in to continue\b/i,
+  /\bplease sign in to\b/i,
+  /\bplease log in to\b/i,
 ]
 
 const TWO_FACTOR_TEXT_PATTERNS: readonly RegExp[] = [
@@ -170,6 +184,7 @@ export function detectHumanBlocker(input: {
   text: string
   hasCaptchaFrame?: boolean
   hasOtpInput?: boolean
+  hasPasswordInput?: boolean
 }): HumanBlockerSignal {
   const combined = `${input.title}\n${input.text.slice(0, 2_000)}`
   if (input.hasCaptchaFrame || CAPTCHA_TEXT_PATTERNS.some((re) => re.test(combined))) {
@@ -184,6 +199,13 @@ export function detectHumanBlocker(input: {
       blockerDetected: true,
       kind: 'two_factor',
       reason: 'Two-factor authentication / verification code required — click Take over to sign in.',
+    }
+  }
+  if (input.hasPasswordInput || LOGIN_GATE_TEXT_PATTERNS.some((re) => re.test(combined))) {
+    return {
+      blockerDetected: true,
+      kind: 'login_gate',
+      reason: 'Sign-in page detected — click Take over to sign in with your account.',
     }
   }
   return {

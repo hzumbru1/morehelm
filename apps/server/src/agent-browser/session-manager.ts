@@ -652,6 +652,17 @@ export class AgentBrowserService {
     return snap
   }
 
+  private assertAgentInteractionAllowed(session: ManagedSession): void {
+    if (session.controlState === 'human') {
+      throw new ConflictError('The user currently has manual control of the browser.')
+    }
+    if (session.controlState === 'needs_human') {
+      throw new ConflictError(
+        'Human takeover is required for this page (CAPTCHA, 2FA, or sign-in). Call browser_request_takeover and wait for the user to hand control back.',
+      )
+    }
+  }
+
   async agentClick(
     orgId: string,
     userId: string,
@@ -659,9 +670,7 @@ export class AgentBrowserService {
     input: BrowserClickInput,
   ): Promise<{ x: number; y: number; label?: string }> {
     const session = this.requireOwned(orgId, userId, sessionId)
-    if (session.controlState === 'human') {
-      throw new ConflictError('The user currently has manual control of the browser.')
-    }
+    this.assertAgentInteractionAllowed(session)
     this.touch(session)
     session.controlState = 'agent'
     session.takeoverReason = null
@@ -689,9 +698,7 @@ export class AgentBrowserService {
     input: BrowserTypeInput,
   ): Promise<{ x?: number; y?: number }> {
     const session = this.requireOwned(orgId, userId, sessionId)
-    if (session.controlState === 'human') {
-      throw new ConflictError('The user currently has manual control of the browser.')
-    }
+    this.assertAgentInteractionAllowed(session)
     if (input.text.length > 8_000) {
       throw new BadRequestError('Typed text exceeds maximum length of 8,000 characters.')
     }
@@ -720,9 +727,7 @@ export class AgentBrowserService {
     input: BrowserScrollInput,
   ): Promise<{ x: number; y: number }> {
     const session = this.requireOwned(orgId, userId, sessionId)
-    if (session.controlState === 'human') {
-      throw new ConflictError('The user currently has manual control of the browser.')
-    }
+    this.assertAgentInteractionAllowed(session)
     this.touch(session)
     session.controlState = 'agent'
     session.takeoverReason = null
@@ -744,9 +749,7 @@ export class AgentBrowserService {
     value: string,
   ): Promise<{ selected: string }> {
     const session = this.requireOwned(orgId, userId, sessionId)
-    if (session.controlState === 'human') {
-      throw new ConflictError('The user currently has manual control of the browser.')
-    }
+    this.assertAgentInteractionAllowed(session)
     this.touch(session)
     session.controlState = 'agent'
     session.takeoverReason = null
