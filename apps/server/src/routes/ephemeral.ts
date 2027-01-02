@@ -74,11 +74,11 @@ import type { DnsLookupFn } from '../ssrf.js'
 import {
   assertLocalRunCwd,
   attachSharedModelForRun,
-  compactionNote,
   hasOpenMarkdownFence,
   resolveHarnessOptions,
   resolveHubOrigin,
 } from './chat.js'
+import { compactionNote } from './chat-prompt.js'
 import type { SharedModelProxyRegistry } from '../shared-models.js'
 import { keepAwake } from '../keep-awake.js'
 

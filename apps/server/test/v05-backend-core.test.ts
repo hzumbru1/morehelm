@@ -37,7 +37,7 @@ import {
 } from '../src/harness.js'
 import { AUTH_RATE_LIMIT_MAX_ENV, resetRateLimits } from '../src/rate-limit.js'
 import { ALLOW_REGISTRATION_ENV } from '../src/routes/auth.js'
-import { buildTurnDirectivesBlock } from '../src/routes/chat.js'
+import { buildTurnDirectivesBlock } from '../src/routes/chat-prompt.js'
 import { INSTANCE_SECRET_KEY_ENV } from '../src/settings.js'
 import {
   MAX_TTS_AUDIO_BYTES,
