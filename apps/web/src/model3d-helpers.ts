@@ -36,7 +36,7 @@ export interface Model3dPartDef {
   boundsMm?: Model3dBoundsMm
 }
 
-export type Model3dEngine = 'build123d' | 'openscad' | 'solidworks' | 'autodesk' | 'external'
+export type Model3dEngine = 'build123d' | 'openscad' | 'solidworks' | 'autodesk' | 'sculta' | 'external'
 
 export interface Model3dManifestLike {
   schema: 'morehelm.model3d.v1'
@@ -230,6 +230,8 @@ export function formatEngineLabel(engine: Model3dEngine): string {
       return 'SolidWorks'
     case 'autodesk':
       return 'Autodesk'
+    case 'sculta':
+      return 'Sculta'
     case 'external':
       return 'External CAD'
   }

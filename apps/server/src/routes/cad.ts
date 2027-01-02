@@ -75,6 +75,7 @@ const INGEST_ENGINES: ReadonlySet<Model3dSourceEngine> = new Set([
   'solidworks',
   'autodesk',
   'openscad',
+  'sculta',
   'external',
 ])
 
@@ -567,7 +568,7 @@ export function registerCadRoutes(
                 return rpcOk(
                   reply,
                   id,
-                  toolError('engine must be one of: solidworks, autodesk, openscad, external'),
+                  toolError('engine must be one of: solidworks, autodesk, openscad, sculta, external'),
                 )
               }
               engine = args.engine as Model3dSourceEngine
