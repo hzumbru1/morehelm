@@ -3,14 +3,20 @@ import type { Conversation, Device, Project } from '@morehelm/shared'
 import {
   conversationExportUrl,
   errorMessage,
-  getActivity,
   listMembers,
   shareConversation,
   unshareConversation,
 } from '../api.js'
 import type { Member } from '../api.js'
-import { chatStatuses, type ChatStatus } from '../chat-status.js'
-import { getPinnedAt, groupSidebarChats } from '../sidebar-chats.js'
+import { useChatStatuses } from './useChatStatuses.js'
+import {
+  SIDEBAR_FILTER_THRESHOLD,
+  canArchiveConversation,
+  canDeleteConversation,
+  filterSidebarConversations,
+  getPinnedAt,
+  groupSidebarChats,
+} from '../sidebar-chats.js'
 import {
   chatStatusToDot,
   conversationBrandKey,
@@ -18,12 +24,18 @@ import {
   shouldRecedeThreadRow,
 } from '../ux-wave2.js'
 import { BrandIcon } from './BrandIcon.js'
+import {
+  ConversationBulkBar,
+  ConversationBulkDeleteDialog,
+  ConversationFilterBar,
+  useConversationBulk,
+} from './ConversationBulkControls.js'
+import { ConversationDialogs } from './ConversationDialogs.js'
 import { formatRelativeTime } from './MissionControl.js'
 import { ProjectsPanel, SidebarSectionToggle } from './Projects.js'
 import {
   Banner,
   Button,
-  Dialog,
   DropdownMenu,
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -34,52 +46,6 @@ import {
   Tooltip,
 } from '../ui/index.js'
 import { isWorktreeFolder } from './ChatWorktree.js'
-
-const STATUS_POLL_MS = 5_000
-
-/** Status per chat from the activity feed; what has been seen is kept in this browser. */
-function useChatStatuses(userId: string, viewingId: string | null, refreshKey: number) {
-  const [feed, setFeed] = useState<Awaited<ReturnType<typeof getActivity>> | null>(null)
-  useEffect(() => {
-    let cancelled = false
-    const load = () => {
-      if (document.hidden) return
-      getActivity()
-        .then((next) => {
-          if (!cancelled) setFeed(next)
-        })
-        .catch(() => {
-          /* the marks are extra; keep the last ones */
-        })
-    }
-    load()
-    const timer = window.setInterval(load, STATUS_POLL_MS)
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-    }
-  }, [refreshKey])
-  const key = `morehelm.seen.${userId}`
-  const result = useMemo(() => {
-    if (!feed) return null
-    let seen = null
-    try {
-      seen = JSON.parse(localStorage.getItem(key) ?? 'null') as Record<string, string> | null
-    } catch {
-      /* unreadable: start as a first visit */
-    }
-    return chatStatuses(feed, seen, viewingId)
-  }, [feed, key, viewingId])
-  useEffect(() => {
-    if (!result) return
-    try {
-      localStorage.setItem(key, JSON.stringify(result.seen))
-    } catch {
-      /* without storage, replies count as unread again after a reload */
-    }
-  }, [key, result])
-  return result?.statuses ?? {}
-}
 
 export interface ConversationListProps {
   conversations: Conversation[]
@@ -108,6 +74,10 @@ export interface ConversationListProps {
   onPopOut?: (id: string) => void
   /** Permanently delete a conversation (creator or org owner/admin, server-enforced). */
   onDelete: (id: string) => Promise<void>
+  /** Optional bulk archive callback; falls back to sequential `onArchive` when omitted. */
+  onBulkArchive?: (ids: string[]) => Promise<void>
+  /** Optional bulk delete callback; falls back to sequential `onDelete` when omitted. */
+  onBulkDelete?: (ids: string[]) => Promise<void>
   /** The signed-in user's id, so Delete and Share are only offered where allowed. */
   currentUserId: string
   /** True when the signed-in user is an org owner/admin (may delete others' conversations). */
@@ -135,6 +105,8 @@ export function ConversationList({
   onRename,
   onPopOut,
   onDelete,
+  onBulkArchive,
+  onBulkDelete,
   currentUserId,
   canDeleteAny,
   statusKey = 0,
@@ -158,6 +130,47 @@ export function ConversationList({
   const [needsYouOpen, setNeedsYouOpen] = useState(true)
   const [starredOpen, setStarredOpen] = useState(true)
   const [chatsOpen, setChatsOpen] = useState(true)
+  const [filterQuery, setFilterQuery] = useState('')
+
+  const showFilterBar =
+    conversations.length >= SIDEBAR_FILTER_THRESHOLD || filterQuery.length > 0
+  const hasActiveFilter = filterQuery.trim().length > 0
+  const filteredConversations = useMemo(
+    () => filterSidebarConversations(conversations, devices, filterQuery),
+    [conversations, devices, filterQuery],
+  )
+
+  const {
+    bulkSelectMode,
+    setBulkSelectMode,
+    bulkSelectedIds,
+    confirmBulkDelete,
+    setConfirmBulkDelete,
+    hasBulkArchive,
+    hasBulkDelete,
+    canUseBulkMode,
+    bulkPartition,
+    eligibleVisibleIds,
+    allEligibleSelected,
+    toggleBulkSelect,
+    toggleSelectAllVisible,
+    exitBulkMode,
+    handleBulkArchive,
+    handleBulkDelete,
+  } = useConversationBulk({
+    conversations,
+    filteredConversations,
+    archivedView,
+    currentUserId,
+    canDeleteAny,
+    actionBusy,
+    setActionBusy,
+    setActionError,
+    onArchive,
+    onDelete,
+    onBulkArchive,
+    onBulkDelete,
+  })
 
   useEffect(() => {
     const refreshDrafts = () => setDraftChatIds(listDraftChatIds(currentUserId))
@@ -317,10 +330,16 @@ export function ConversationList({
     ].filter(Boolean)
     const tooltipText = tooltipParts.join(' · ')
 
+    const canBulkAct =
+      (hasBulkArchive && canArchiveConversation(conversation, currentUserId)) ||
+      (hasBulkDelete && canDeleteConversation(conversation, currentUserId, canDeleteAny))
+    const isBulkChecked = bulkSelectedIds.has(conversation.id)
+
     const btnClass = [
       'sidebar-conv-btn',
-      isSelected ? 'selected' : '',
-      receded ? 'receded' : '',
+      isSelected && !bulkSelectMode ? 'selected' : '',
+      bulkSelectMode && isBulkChecked ? 'bulk-selected' : '',
+      receded && !bulkSelectMode ? 'receded' : '',
       hasDraft ? 'has-draft' : '',
     ]
       .filter(Boolean)
@@ -330,12 +349,18 @@ export function ConversationList({
       <button
         type="button"
         className={btnClass}
-        onClick={() => onSelect(conversation.id)}
+        onClick={() => {
+          if (bulkSelectMode) {
+            if (canBulkAct && !actionBusy) toggleBulkSelect(conversation.id)
+            return
+          }
+          onSelect(conversation.id)
+        }}
         onDoubleClick={() => {
-          if (isCreator && onRename) beginInlineRename(conversation)
+          if (!bulkSelectMode && isCreator && onRename) beginInlineRename(conversation)
         }}
         onKeyDown={(event) => {
-          if (event.key === 'F2' && isCreator && onRename) {
+          if (!bulkSelectMode && event.key === 'F2' && isCreator && onRename) {
             event.preventDefault()
             beginInlineRename(conversation)
           }
@@ -408,7 +433,20 @@ export function ConversationList({
 
     return (
       <li key={conversation.id} className="sidebar-conv-row">
-        {isInlineEditing ? (
+        {bulkSelectMode ? (
+          <input
+            type="checkbox"
+            className="sidebar-conv-checkbox"
+            checked={isBulkChecked}
+            disabled={!canBulkAct || actionBusy}
+            onChange={() => toggleBulkSelect(conversation.id)}
+            aria-label={`Select ${conversation.title}`}
+            title={
+              canBulkAct ? undefined : 'Shared conversations cannot be archived or deleted here'
+            }
+          />
+        ) : null}
+        {isInlineEditing && !bulkSelectMode ? (
           <div className="sidebar-conv-rename-wrap">
             <input
               type="text"
@@ -431,13 +469,14 @@ export function ConversationList({
               }}
             />
           </div>
-        ) : tooltipText ? (
+        ) : tooltipText && !bulkSelectMode ? (
           <Tooltip content={tooltipText} side="right">
             {rowButton}
           </Tooltip>
         ) : (
           rowButton
         )}
+        {bulkSelectMode ? null : (
         <DropdownMenu
           align="end"
           side="bottom"
@@ -521,20 +560,59 @@ export function ConversationList({
             </>
           ) : null}
         </DropdownMenu>
+        )}
       </li>
     )
   }
 
-  const groups = groupSidebarChats(conversations, projects, statuses)
+  const groups = groupSidebarChats(filteredConversations, projects, statuses)
   const needsYouIds = new Set(groups.needsYou.map((c) => c.id))
   const hasWaitingNeedsYou = groups.needsYou.some((c) => statuses[c.id] === 'waiting')
-  const listed = archivedView ? conversations : groups.chats
-  const selected = conversations.find((c) => c.id === selectedId)
+  const listed = archivedView ? filteredConversations : groups.chats
+  const selected = filteredConversations.find((c) => c.id === selectedId)
+  const bulkDeleteHasWorktree = bulkPartition.deletable.some((c) => isWorktreeFolder(c.cwd))
 
   return (
     <>
-      {actionError && !shareTarget && !confirmDelete && !renameTarget ? (
+      {actionError && !shareTarget && !confirmDelete && !confirmBulkDelete && !renameTarget ? (
         <Banner tone="danger">{actionError}</Banner>
+      ) : null}
+
+      {showFilterBar ? (
+        <ConversationFilterBar query={filterQuery} onQueryChange={setFilterQuery} />
+      ) : null}
+
+      {bulkSelectMode && canUseBulkMode ? (
+        <ConversationBulkBar
+          selectedCount={bulkPartition.selected.length}
+          eligibleCount={eligibleVisibleIds.length}
+          allEligibleSelected={allEligibleSelected}
+          hasBulkArchive={hasBulkArchive}
+          hasBulkDelete={hasBulkDelete}
+          archivableCount={bulkPartition.archivable.length}
+          deletableCount={bulkPartition.deletable.length}
+          busy={actionBusy}
+          onToggleSelectAll={toggleSelectAllVisible}
+          onArchive={() => void handleBulkArchive()}
+          onRequestDelete={() => {
+            setActionError('')
+            setConfirmBulkDelete(true)
+          }}
+          onExit={exitBulkMode}
+        />
+      ) : null}
+
+      {hasActiveFilter && filteredConversations.length === 0 ? (
+        <EmptyState
+          title="No matching chats"
+          description="Try another title or device name."
+          className="compact-empty"
+          action={
+            <Button variant="ghost" size="sm" onClick={() => setFilterQuery('')}>
+              Clear filter
+            </Button>
+          }
+        />
       ) : null}
 
       {!archivedView && groups.needsYou.length > 0 ? (
@@ -623,19 +701,36 @@ export function ConversationList({
               onOpenChange={setChatsOpen}
             />
           )}
-          <button
-            type="button"
-            className="sidebar-filter-btn"
-            title={archivedView ? 'Go back to your chats and projects' : 'Show archived chats'}
-            onClick={() => onShowArchivedChange(!archivedView)}
-          >
-            {archivedView ? 'Back to chats' : 'Archived'}
-          </button>
+          <div className="sidebar-section-head-actions">
+            {canUseBulkMode && !bulkSelectMode ? (
+              <button
+                type="button"
+                className="sidebar-filter-btn"
+                title="Select multiple conversations to archive or delete"
+                onClick={() => {
+                  setActionError('')
+                  setInlineRenameId(null)
+                  setBulkSelectMode(true)
+                }}
+              >
+                Select
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="sidebar-filter-btn"
+              title={archivedView ? 'Go back to your chats and projects' : 'Show archived chats'}
+              onClick={() => onShowArchivedChange(!archivedView)}
+            >
+              {archivedView ? 'Back to chats' : 'Archived'}
+            </button>
+          </div>
         </div>
 
         {!archivedView && !chatsOpen ? null : listed.length > 0 ? (
           <ul className="sidebar-conv-list">{listed.map((c) => renderConversationRow(c))}</ul>
-        ) : conversations.length === 0 ? (
+        ) : hasActiveFilter && filteredConversations.length === 0 ? null : conversations.length ===
+          0 ? (
           <EmptyState
             title={archivedView ? 'No archived chats' : 'No chats yet'}
             className="compact-empty"
@@ -645,146 +740,37 @@ export function ConversationList({
         )}
       </section>
 
-      <Dialog
-        open={renameTarget !== null}
-        onOpenChange={(open) => {
-          if (!open && !actionBusy) setRenameTarget(null)
-        }}
-        title="Rename conversation"
-        ariaLabel="Rename conversation"
-        size="sm"
-        footer={
-          renameTarget ? (
-            <>
-              <Button
-                variant="ghost"
-                disabled={actionBusy}
-                onClick={() => setRenameTarget(null)}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                disabled={actionBusy || !renameDraft.trim()}
-                onClick={() => void handleSaveRename()}
-              >
-                {actionBusy ? 'Saving…' : 'Save'}
-              </Button>
-            </>
-          ) : null
+      <ConversationDialogs
+        renameTarget={renameTarget}
+        renameDraft={renameDraft}
+        onRenameDraftChange={setRenameDraft}
+        onCloseRename={() => setRenameTarget(null)}
+        onSaveRename={() => void handleSaveRename()}
+        shareTarget={shareTarget}
+        members={members}
+        currentUserId={currentUserId}
+        shareOverrides={shareOverrides}
+        shareBusy={shareBusy}
+        onToggleShare={(conversationId, userId, shared) =>
+          void toggleShare(conversationId, userId, shared)
         }
-      >
-        {actionError ? <Banner tone="danger">{actionError}</Banner> : null}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            void handleSaveRename()
-          }}
-        >
-          <div className="field">
-            <label htmlFor="conv-rename-input">Title</label>
-            <input
-              id="conv-rename-input"
-              type="text"
-              maxLength={200}
-              value={renameDraft}
-              onChange={(e) => setRenameDraft(e.target.value)}
-              autoFocus
-            />
-          </div>
-        </form>
-      </Dialog>
+        onCloseShare={() => setShareTarget(null)}
+        confirmDelete={confirmDelete}
+        onCloseDelete={() => setConfirmDelete(null)}
+        onConfirmDelete={(id) => void runRowAction(id, onDelete)}
+        actionBusy={actionBusy}
+        actionError={actionError}
+      />
 
-      <Dialog
-        open={shareTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setShareTarget(null)
-        }}
-        title={shareTarget ? `Share “${shareTarget.title}”` : 'Share conversation'}
-        description="Sharing is view-only: teammates can read this conversation, and continuing it forks a copy onto their own computer."
-        ariaLabel="Share conversation"
-        size="sm"
-        footer={
-          <Button variant="primary" onClick={() => setShareTarget(null)}>
-            Done
-          </Button>
-        }
-      >
-        {actionError ? <Banner tone="danger">{actionError}</Banner> : null}
-        {shareTarget ? (
-          members === null ? (
-            <p className="muted small">Loading members…</p>
-          ) : members.filter((member) => member.userId !== currentUserId).length === 0 ? (
-            <p className="muted small">No other workspace members to share with yet.</p>
-          ) : (
-            <div className="share-checklist">
-              {members
-                .filter((member) => member.userId !== currentUserId)
-                .map((member) => {
-                  const sharedIds =
-                    shareOverrides[shareTarget.id] ?? shareTarget.sharedWithUserIds ?? []
-                  const shared = sharedIds.includes(member.userId)
-                  return (
-                    <label key={member.userId} className="small share-row">
-                      <input
-                        type="checkbox"
-                        checked={shared}
-                        disabled={shareBusy}
-                        onChange={() => void toggleShare(shareTarget.id, member.userId, shared)}
-                      />{' '}
-                      <span>
-                        {member.name} ({member.email})
-                      </span>
-                    </label>
-                  )
-                })}
-            </div>
-          )
-        ) : null}
-      </Dialog>
-
-      <Dialog
-        open={confirmDelete !== null}
-        onOpenChange={(open) => {
-          if (!open && !actionBusy) setConfirmDelete(null)
-        }}
-        title={confirmDelete ? `Delete “${confirmDelete.title}”?` : 'Delete conversation'}
-        ariaLabel="Confirm conversation deletion"
-        size="sm"
-        footer={
-          confirmDelete ? (
-            <>
-              <Button
-                variant="ghost"
-                disabled={actionBusy}
-                onClick={() => setConfirmDelete(null)}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="danger"
-                disabled={actionBusy}
-                onClick={() => void runRowAction(confirmDelete.id, onDelete)}
-              >
-                {actionBusy ? 'Deleting…' : 'Delete permanently'}
-              </Button>
-            </>
-          ) : null
-        }
-      >
-        {actionError ? <Banner tone="danger">{actionError}</Banner> : null}
-        {isWorktreeFolder(confirmDelete?.cwd) ? (
-          <p className="muted small">
-            This chat’s worktree and branch stay on the computer. To remove them, cancel and use
-            Remove worktree in the chat first.
-          </p>
-        ) : null}
-        <p className="small chat-dialog-copy">
-          Its messages, checkpoints, run history, attachments, and queued prompts are permanently
-          deleted. Stored artifacts stay in the Artifact Library, and any scheduled task bound to
-          this conversation is disabled.
-        </p>
-      </Dialog>
+      <ConversationBulkDeleteDialog
+        open={confirmBulkDelete}
+        deletableCount={bulkPartition.deletable.length}
+        hasWorktree={bulkDeleteHasWorktree}
+        busy={actionBusy}
+        error={actionError}
+        onOpenChange={setConfirmBulkDelete}
+        onConfirmDelete={() => void handleBulkDelete()}
+      />
     </>
   )
 }
