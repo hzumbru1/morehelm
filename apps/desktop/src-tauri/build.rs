@@ -27,14 +27,11 @@ fn main() {
         "prepare_offline_speech_model",
         "set_active_runs_count",
         "list_wsl_distros",
-<<<<<<< HEAD
         "native_desktop_capabilities",
         "native_desktop_capture",
         "native_desktop_input",
-=======
         "pick_join_file",
         "install_local_agent_from_join_file",
->>>>>>> origin/main
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app_manifest))
         .expect("failed to run tauri-build");

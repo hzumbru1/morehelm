@@ -3,6 +3,10 @@
 //! Runs directly inside the desktop application process so macOS attributes
 //! Screen Recording and Accessibility (TCC) permissions to `MoreHelm.app`
 //! itself rather than a separate Python / `open-terminal` service.
+//!
+//! No capability grants these commands, so no page can call them. Capture plus
+//! input is full control of the computer: grant them only together with an
+//! approval step the person sees.
 
 use std::path::{Path, PathBuf};
 
@@ -427,8 +431,9 @@ pub fn native_desktop_capabilities(
     Ok(query_capabilities())
 }
 
+// Async so the screen capture does not block the main thread.
 #[tauri::command]
-pub fn native_desktop_capture(
+pub async fn native_desktop_capture(
     app: AppHandle,
     window: WebviewWindow,
 ) -> Result<NativeScreenCapture, String> {
