@@ -2037,7 +2037,26 @@ function Write-SandboxedTerminalLauncher {
         '$errorLogPath = Join-Path $logDir ''terminal.error.log''',
         '$launcherLogPath = Join-Path $logDir ''terminal.launcher.log''',
         '$pidPath = Join-Path $runDir ''terminal.pid''',
+        'function Invoke-BoundedLogRotation([string]$Path, [long]$MaxBytes = 10485760, [int]$MaxBackups = 3) {',
+        '    if (-not (Test-Path -LiteralPath $Path)) { return $false }',
+        '    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue',
+        '    if ($null -eq $item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }',
+        '    if ($item.Length -le $MaxBytes) { return $false }',
+        '    for ($idx = $MaxBackups; $idx -ge 1; $idx--) {',
+        '        if (Test-Path -LiteralPath "$Path.$idx") {',
+        '            $si = Get-Item -LiteralPath "$Path.$idx" -Force -ErrorAction SilentlyContinue',
+        '            if ($null -ne $si -and ($si.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }',
+        '        }',
+        '    }',
+        '    if (Test-Path -LiteralPath "$Path.$MaxBackups") { Remove-Item -LiteralPath "$Path.$MaxBackups" -Force -ErrorAction SilentlyContinue }',
+        '    for ($idx = $MaxBackups - 1; $idx -ge 1; $idx--) {',
+        '        if (Test-Path -LiteralPath "$Path.$idx") { Move-Item -LiteralPath "$Path.$idx" -Destination "$Path.$($idx + 1)" -Force -ErrorAction SilentlyContinue }',
+        '    }',
+        '    Move-Item -LiteralPath $Path -Destination "$Path.1" -Force -ErrorAction SilentlyContinue',
+        '    return $true',
+        '}',
         'function Write-SandboxLog([string]$Message) {',
+        '    [void](Invoke-BoundedLogRotation $launcherLogPath)',
         '    $stamp = ("[{0}] {1}" -f (Get-Date).ToString(''yyyy-MM-dd HH:mm:ss''), $Message)',
         '    Add-Content -LiteralPath $launcherLogPath -Value $stamp -Encoding ASCII -ErrorAction SilentlyContinue',
         '}',
@@ -2046,8 +2065,8 @@ function Write-SandboxedTerminalLauncher {
         '    if ($Arg -notmatch ''[\s"]'') { return $Arg }',
         '    return ''"'' + ($Arg -replace ''(\\*)"'', ''$1$1\"'' -replace ''(\\+)$'', ''$1$1'') + ''"''',
         '}',
-        'if (Test-Path -LiteralPath $logPath) { Move-Item -LiteralPath $logPath -Destination "$logPath.previous" -Force -ErrorAction SilentlyContinue }',
-        'if (Test-Path -LiteralPath $errorLogPath) { Move-Item -LiteralPath $errorLogPath -Destination "$errorLogPath.previous" -Force -ErrorAction SilentlyContinue }',
+        'if (-not (Invoke-BoundedLogRotation $logPath) -and (Test-Path -LiteralPath $logPath)) { Move-Item -LiteralPath $logPath -Destination "$logPath.previous" -Force -ErrorAction SilentlyContinue }',
+        'if (-not (Invoke-BoundedLogRotation $errorLogPath) -and (Test-Path -LiteralPath $errorLogPath)) { Move-Item -LiteralPath $errorLogPath -Destination "$errorLogPath.previous" -Force -ErrorAction SilentlyContinue }',
         'try {',
         '    $keyPath = Join-Path $Root ''open-terminal.key''',
         '    if (-not (Test-Path -LiteralPath $keyPath -PathType Leaf)) { throw "Missing Open Terminal API key at $keyPath." }',
@@ -2206,6 +2225,8 @@ function Write-SandboxedTerminalLauncher {
         '        $env:MOREHELM_OPEN_TERMINAL_PORT = "$TerminalPort"',
         '        $tOut = Join-Path $logDir ''tunnel.log''',
         '        $tErr = Join-Path $logDir ''tunnel.error.log''',
+        '        if (-not (Invoke-BoundedLogRotation $tOut) -and (Test-Path -LiteralPath $tOut)) { Move-Item -LiteralPath $tOut -Destination "$tOut.previous" -Force -ErrorAction SilentlyContinue }',
+        '        if (-not (Invoke-BoundedLogRotation $tErr) -and (Test-Path -LiteralPath $tErr)) { Move-Item -LiteralPath $tErr -Destination "$tErr.previous" -Force -ErrorAction SilentlyContinue }',
         '        try {',
         '            $tp = Start-Process -FilePath $nodeExe -ArgumentList (ConvertTo-WinArg $tunnelClient) -WorkingDirectory $Root -NoNewWindow -PassThru -RedirectStandardOutput $tOut -RedirectStandardError $tErr',
         '            try { $null = $tp.Handle } catch { }',
@@ -2911,6 +2932,7 @@ function Invoke-Install {
 
     $sandboxEnvPath = Join-Path $etcDir 'sandbox.env'
     $sandboxLauncherPath = Join-Path $root 'bin\morehelm-terminal-sandbox.ps1'
+    $nodeCliDest = Join-Path $root 'bin\morehelm-node.ps1'
     $sandboxValues = [ordered]@{
         MOREHELM_SANDBOX_MODE = $sandboxMode
         MOREHELM_SANDBOX_BACKEND = $sandboxBackendKey
@@ -2923,10 +2945,20 @@ function Invoke-Install {
         if ($sandboxMode -ne 'none') {
             Write-Plan "write fail-closed container sandbox launcher to $sandboxLauncherPath"
         }
+        Write-Plan "install node helper CLI at $nodeCliDest"
     } else {
         Write-MergedEnvFile -Path $sandboxEnvPath -Values $sandboxValues
         if ($sandboxMode -ne 'none') {
             Write-SandboxedTerminalLauncher -Path $sandboxLauncherPath
+        }
+        $nodeCliSrc = Join-Path $appDir 'scripts\install\morehelm-node.ps1'
+        if (-not (Test-Path -LiteralPath $nodeCliSrc -PathType Leaf) -and $PSScriptRoot) {
+            $nodeCliSrc = Join-Path $PSScriptRoot 'morehelm-node.ps1'
+        }
+        if (Test-Path -LiteralPath $nodeCliSrc -PathType Leaf) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $nodeCliDest) | Out-Null
+            Copy-Item -LiteralPath $nodeCliSrc -Destination $nodeCliDest -Force
+            Write-Detail "installed node helper CLI: $nodeCliDest"
         }
     }
 
@@ -3198,6 +3230,7 @@ function Invoke-Install {
     Write-Detail "Stop terminal:    Stop-ScheduledTask -TaskName '$TerminalTaskName'"
     if ($isHub -or $serverTaskExists) { Write-Detail "Start server:     Start-ScheduledTask -TaskName '$ServerTaskName'" }
     Write-Detail "Start terminal:   Start-ScheduledTask -TaskName '$TerminalTaskName'"
+    Write-Detail "Node helper CLI:  powershell -NoProfile -ExecutionPolicy Bypass -File `"$nodeCliDest`" status|doctor|logs|restart"
     if ($isHub -or $serverTaskExists) {
         $updateScript = Join-Path $appDir 'scripts\update\update.ps1'
         Write-Detail "Safe update:      powershell -NoProfile -ExecutionPolicy Bypass -File `"$updateScript`""

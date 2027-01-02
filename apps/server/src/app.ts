@@ -982,10 +982,10 @@ export const INSTALL_ASSETS = [
   { route: '/install/launchd.plist.template', file: 'launchd.plist.template' },
   { route: '/install/systemd.service.template', file: 'systemd.service.template' },
   { route: '/install/node-tunnel.mjs', file: 'node-tunnel.mjs' },
+  { route: '/install/morehelm-node.sh', file: 'morehelm-node.sh' },
 ] as const
 
 type InstallAssetFile = (typeof INSTALL_ASSETS)[number]['file']
-
 const installAssetCache = new Map<string, string>()
 
 /** Read one install asset from the repo layout, if this deployment has it. */
