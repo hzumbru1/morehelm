@@ -623,6 +623,95 @@ a {
   padding: 0 6px;
 }
 
+.sidebar-section-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.sidebar-filter-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: none;
+  padding: 0 2px;
+}
+
+.sidebar-filter-icon {
+  position: absolute;
+  left: 11px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.sidebar-filter-input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 28px 6px 28px;
+  font-size: 12px;
+}
+
+.sidebar-filter-clear {
+  position: absolute;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+}
+
+.sidebar-bulk-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 8px 10px;
+  background: var(--layer-02);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  min-width: 0;
+  flex: none;
+}
+
+.sidebar-bulk-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.sidebar-bulk-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-bulk-actions {
+  gap: 6px;
+}
+
+.sidebar-conv-checkbox {
+  flex: none;
+  margin: 0 4px 0 6px;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.sidebar-conv-checkbox:disabled {
+  cursor: not-allowed;
+}
+
+.sidebar-conv-btn.bulk-selected {
+  background: var(--selected);
+  border-left-color: var(--accent);
+  color: var(--on-accent-container);
+}
+
 .sidebar-section-title {
   font-size: 11px;
   font-weight: 600;

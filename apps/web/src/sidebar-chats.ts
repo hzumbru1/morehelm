@@ -1,5 +1,72 @@
-import type { Conversation, Project } from '@morehelm/shared'
+import type { Conversation, Device, Project } from '@morehelm/shared'
 import type { ChatStatus } from './chat-status.js'
+
+/** Minimum number of conversations before the sidebar quick-filter renders automatically. */
+export const SIDEBAR_FILTER_THRESHOLD = 5
+
+/**
+ * Filter sidebar conversations client-side by case-insensitive substring match
+ * against conversation title or device name (zero RegExp / zero ReDoS).
+ */
+export function filterSidebarConversations(
+  conversations: readonly Conversation[],
+  devices: readonly Device[],
+  rawQuery: string,
+): Conversation[] {
+  const needle = rawQuery.trim().toLowerCase()
+  if (!needle) return [...conversations]
+  const deviceNames = new Map<string, string>()
+  for (const device of devices) {
+    deviceNames.set(device.id, device.name.toLowerCase())
+  }
+  return conversations.filter((conversation) => {
+    if (conversation.title.toLowerCase().includes(needle)) return true
+    const devName = deviceNames.get(conversation.deviceId)
+    return devName !== undefined && devName.includes(needle)
+  })
+}
+
+export function canArchiveConversation(conversation: Conversation, currentUserId: string): boolean {
+  return conversation.userId === currentUserId && !conversation.archivedAt
+}
+
+export function canDeleteConversation(
+  conversation: Conversation,
+  currentUserId: string,
+  canDeleteAny: boolean,
+): boolean {
+  return canDeleteAny || conversation.userId === currentUserId
+}
+
+export interface BulkSelectionPartition {
+  selected: Conversation[]
+  archivable: Conversation[]
+  deletable: Conversation[]
+}
+
+/**
+ * Partition currently selected conversation IDs against the visible list,
+ * respecting per-user Archive and Delete permissions.
+ */
+export function partitionBulkSelection(
+  conversations: readonly Conversation[],
+  selectedIds: ReadonlySet<string>,
+  currentUserId: string,
+  canDeleteAny: boolean,
+): BulkSelectionPartition {
+  const selected: Conversation[] = []
+  const archivable: Conversation[] = []
+  const deletable: Conversation[] = []
+  for (const conversation of conversations) {
+    if (!selectedIds.has(conversation.id)) continue
+    selected.push(conversation)
+    if (canArchiveConversation(conversation, currentUserId)) archivable.push(conversation)
+    if (canDeleteConversation(conversation, currentUserId, canDeleteAny)) {
+      deletable.push(conversation)
+    }
+  }
+  return { selected, archivable, deletable }
+}
 
 export function getPinnedAt(conversation: Conversation): string | null {
   const raw = (conversation as Conversation & { pinnedAt?: string | null }).pinnedAt
