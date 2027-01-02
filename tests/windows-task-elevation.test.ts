@@ -24,7 +24,7 @@ describe('elevated scheduled-task registration', () => {
   it('hands awkward values to the task unchanged', { skip: !hasShell }, () => {
     // Stubs stand in for the Windows cmdlets; the quotes are ones PowerShell treats as quotes.
     const script = `${builder()}
-$values = @{ TaskName = 'MoreHelm Open Terminal'; Description = "Sam's ‘quoted’ $(bad) task"; Execute = 'C:\\Windows\\wscript.exe';
+$values = @{ TaskName = 'MoreHelm Open Terminal'; Description = "Sam's ‘quoted’ \`$(bad) task"; Execute = 'C:\\Windows\\wscript.exe';
   Argument = '//B //Nologo "C:\\Program Files\\x.vbs"'; WorkingDirectory = 'C:\\Users\\A B'; Account = 'HOST\\alice' }
 function New-ScheduledTaskAction { param($Execute, $Argument, $WorkingDirectory) "$Argument|$WorkingDirectory" }
 function New-ScheduledTaskTrigger { param([switch]$AtLogOn, $User, [switch]$AtStartup) 't' }
