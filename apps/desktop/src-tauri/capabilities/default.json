@@ -27,9 +27,14 @@
     "allow-prepare-offline-speech-model",
     "allow-set-active-runs-count",
     "allow-list-wsl-distros",
+<<<<<<< HEAD
     "allow-native-desktop-capabilities",
     "allow-native-desktop-capture",
     "allow-native-desktop-input"
+=======
+    "allow-pick-join-file",
+    "allow-install-local-agent-from-join-file"
+>>>>>>> origin/main
   ],
   "windows": ["main"]
 }

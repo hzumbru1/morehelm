@@ -15,6 +15,7 @@ mod deep_link;
 mod signin;
 mod hub_url;
 mod installer;
+mod join_file;
 mod local_agent;
 mod local_setup;
 mod macos_permissions;
@@ -193,9 +194,14 @@ fn main() {
             speech::prepare_offline_speech_model,
             set_active_runs_count,
             wsl::list_wsl_distros,
+<<<<<<< HEAD
             native_desktop::native_desktop_capabilities,
             native_desktop::native_desktop_capture,
             native_desktop::native_desktop_input,
+=======
+            join_file::pick_join_file,
+            join_file::install_local_agent_from_join_file,
+>>>>>>> origin/main
         ])
         .setup(|app| {
             let handle = app.handle().clone();
