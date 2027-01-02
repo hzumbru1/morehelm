@@ -112,6 +112,7 @@ impl PendingDesktopEvent {
 pub enum ExternalTarget {
     McpbFile(PathBuf),
     DeepLink(String),
+    SigninCode(String),
 }
 
 #[derive(Debug, Default)]
@@ -570,9 +571,13 @@ pub fn validate_dropped_folder(path: &Path) -> Result<String, String> {
 /// `morehelm://` deep link or a local `file://` `.mcpb` bundle).
 pub fn classify_opened_url(url: &Url) -> Option<ExternalTarget> {
     match url.scheme() {
-        "morehelm" => validate_deep_link_url(url.as_str())
-            .ok()
-            .map(ExternalTarget::DeepLink),
+        "morehelm" => crate::signin::parse_signin_link(url.as_str())
+            .map(ExternalTarget::SigninCode)
+            .or_else(|| {
+                validate_deep_link_url(url.as_str())
+                    .ok()
+                    .map(ExternalTarget::DeepLink)
+            }),
         "file" => {
             if let Some(host) = url.host_str() {
                 if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
@@ -620,7 +625,9 @@ fn parse_cli_external_targets_for_platform(
         }
         let lower = arg.to_ascii_lowercase();
         if lower.starts_with("morehelm://") {
-            if let Ok(canonical) = validate_deep_link_url(arg) {
+            if let Some(code) = crate::signin::parse_signin_link(arg) {
+                out.push(ExternalTarget::SigninCode(code));
+            } else if let Ok(canonical) = validate_deep_link_url(arg) {
                 out.push(ExternalTarget::DeepLink(canonical));
             }
             continue;
@@ -673,6 +680,7 @@ pub(crate) fn focus_main_window(app: &AppHandle) {
 fn dispatch_external_targets(app: &AppHandle, targets: Vec<ExternalTarget>) {
     for target in targets {
         match target {
+            ExternalTarget::SigninCode(code) => crate::signin::handle_signin_code(app, &code),
             ExternalTarget::DeepLink(url) => {
                 emit_or_buffer_event(app, PendingDesktopEvent::DeepLink { url });
             }

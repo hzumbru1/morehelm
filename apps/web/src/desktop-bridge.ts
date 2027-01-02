@@ -438,3 +438,6 @@ export function onDesktopUpdateAvailable(
   window.addEventListener('morehelm:update-available', listener)
   return () => window.removeEventListener('morehelm:update-available', listener)
 }
+
+/** Open the system browser to sign this app in; resolves to the request's challenge. */
+export const startBrowserSignin = (): Promise<string> => invokeDesktop<string>('start_browser_signin')

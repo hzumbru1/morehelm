@@ -69,6 +69,7 @@ import { LAST_DEVICE_STORAGE_KEY } from './quick-entry.js'
 import { BrandMark } from './components/BrandMark'
 import { onSessionUnauthorized } from './session-events.js'
 import { Login } from './components/Login.js'
+import { DesktopSigninConfirm } from './components/DesktopSignin.js'
 import { Devices } from './components/Devices.js'
 import { ProjectWorkspace } from './components/Projects.js'
 import { ConversationList } from './components/ConversationList.js'
@@ -1778,6 +1779,7 @@ export function App() {
       <UpdateBanner />
       {desktopUpdateBanner}
       <SsoLinkBanner />
+      <DesktopSigninConfirm />
       <div className="shell">
       <div
         className={

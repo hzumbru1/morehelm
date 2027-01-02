@@ -266,6 +266,7 @@ pub fn build_hub_local_agent_capability(hub: &Url) -> CapabilityBuilder {
         .permission("allow-prepare-offline-speech-model")
         .permission("allow-set-active-runs-count")
         .permission("allow-list-wsl-distros")
+        .permission("allow-start-browser-signin")
 }
 
 /// Register a runtime Tauri capability granting ONLY the 3 local-agent
