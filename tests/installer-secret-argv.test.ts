@@ -34,7 +34,7 @@ describe('installers keep secrets out of command-line arguments', () => {
       const script = [
         'set -eu',
         'log() { :; }; warn() { :; }; node_display_name() { echo test-node; }',
-        'sandbox_policy_json() { echo "{}"; }; emit_cf_access_curl_config() { :; }',
+        'sandbox_policy_json() { echo "{}"; }; emit_cf_access_curl_config() { :; }; node_machine_id() { echo machine-secret; }',
         fn(sh, 'json_escape'),
         fn(sh, 'register_with_hub'),
         `MODE=node; DRY_RUN=0; SERVICE_WARN=0; PAIRED=0; NODE_BIN=true; CLAIM_FIELD=code; TMP_DIR='${dir}'`,

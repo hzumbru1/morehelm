@@ -3646,7 +3646,7 @@ write_tunnel_credentials() {
     "${kvs[@]}"
 }
 
-# Stable per-machine ID so re-running the installer updates the existing device row instead of duplicating it.
+# A per-install secret so re-running the installer updates the existing device row instead of duplicating it.
 node_machine_id() {
   local id_file="$PREFIX/etc/machine.id"
   if [ -r "$id_file" ]; then
@@ -3657,15 +3657,9 @@ node_machine_id() {
       return 0
     fi
   fi
-  local candidate=""
-  if [ -r /etc/machine-id ]; then
-    candidate="$(tr -d ' \t\r\n' < /etc/machine-id 2>/dev/null || true)"
-  elif command -v ioreg >/dev/null 2>&1; then
-    candidate="$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/IOPlatformUUID/{print $4; exit}' || true)"
-  fi
-  if [ -z "$candidate" ] && command -v uuidgen >/dev/null 2>&1; then
-    candidate="$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
-  fi
+  # Random on purpose: the hub lets whoever holds it replace this device.
+  local candidate
+  candidate="$(od -An -N24 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)"
   if [ -n "$candidate" ]; then
     mkdir -p "$PREFIX/etc" 2>/dev/null || true
     (umask 077 && printf '%s\n' "$candidate" > "$id_file") 2>/dev/null || true

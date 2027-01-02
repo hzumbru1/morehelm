@@ -497,6 +497,9 @@ export const SQL_EXCEPTIONS: readonly SqlException[] = [
   // desktop browser sign-in (#162)
   { file: 'routes/desktop-signin.ts', functionName: 'POST /api/auth/desktop/code', table: 'desktop_signin_codes', fingerprint: '0ced7be593', category: 'maintenance', reason: 'Prunes expired one-time codes for everyone; no row is read or returned.' },
 
+  { file: 'routes/pair-claim.ts', functionName: 'POST PAIRING_CLAIM_PATH', table: 'devices', fingerprint: '91422b3cb5', category: 'existence-or-lock', reason: 'Re-pairing finds and updates only the claim creator\'s own device in its org.' },
+  { file: 'routes/pair-claim.ts', functionName: 'POST PAIRING_CLAIM_PATH', table: 'devices', fingerprint: 'fc5f85a207', category: 'existence-or-lock', reason: 'Re-pairing finds and updates only the claim creator\'s own device in its org.' },
+
   // routes/diagnostics.ts
   { file: 'routes/diagnostics.ts', functionName: 'GET /api/org/diagnostics', table: 'devices', fingerprint: 'dff48c5864', category: 'admin-aggregate', reason: 'Secret-free counts for org or instance admins; no device is named.' },
 

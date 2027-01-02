@@ -61,7 +61,7 @@ describe('POST /api/pair/claim machineId deduplication', () => {
         code: code1,
         name: 'Workstation-A',
         transport: 'tunnel',
-        machineId: 'machine-uuid-1234-5678',
+        machineId: '7c2a9f14-3b6d-4e81-a0c5-9d1e6f2b8a43',
       },
     })
     expect(claim1.statusCode).toBe(200)
@@ -82,7 +82,7 @@ describe('POST /api/pair/claim machineId deduplication', () => {
         code: code2,
         name: 'Workstation-A-Renamed',
         transport: 'tunnel',
-        machineId: 'machine-uuid-1234-5678',
+        machineId: '7c2a9f14-3b6d-4e81-a0c5-9d1e6f2b8a43',
       },
     })
     expect(claim2.statusCode).toBe(200)
@@ -110,7 +110,7 @@ describe('POST /api/pair/claim machineId deduplication', () => {
     const r1 = await app.inject({
       method: 'POST',
       url: '/api/pair/claim',
-      payload: { code: c1, name: 'SharedBox', transport: 'tunnel', machineId: 'shared-machine-9999' },
+      payload: { code: c1, name: 'SharedBox', transport: 'tunnel', machineId: 'b84d0e2a-51f7-4c39-8a6b-2d9c7e1f0a55' },
     })
     expect(r1.statusCode).toBe(200)
 
@@ -118,7 +118,7 @@ describe('POST /api/pair/claim machineId deduplication', () => {
     const r2 = await app.inject({
       method: 'POST',
       url: '/api/pair/claim',
-      payload: { code: c2, name: 'SharedBox', transport: 'tunnel', machineId: 'shared-machine-9999' },
+      payload: { code: c2, name: 'SharedBox', transport: 'tunnel', machineId: 'b84d0e2a-51f7-4c39-8a6b-2d9c7e1f0a55' },
     })
     expect(r2.statusCode).toBe(200)
     expect(r2.json<{ deviceId: string }>().deviceId).not.toBe(r1.json<{ deviceId: string }>().deviceId)

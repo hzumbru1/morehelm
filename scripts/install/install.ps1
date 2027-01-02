@@ -3242,20 +3242,17 @@ function Invoke-Install {
                     if ($machineId) { $machineId = $machineId.Trim() }
                 }
                 if (-not $machineId) {
-                    try {
-                        $machineId = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name 'MachineGuid' -ErrorAction SilentlyContinue).MachineGuid
-                    } catch { }
-                    if (-not $machineId) { $machineId = [guid]::NewGuid().ToString() }
-                    $machineId = "$machineId".Trim()
+                    # Random on purpose: the hub lets whoever holds it replace this device.
+                    $machineId = [guid]::NewGuid().ToString()
                     Write-ProtectedTextFile -Path $machineIdPath -Lines @($machineId)
                 }
                 if ($isTunnelNode) {
-                    $claimMap = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; transport = 'tunnel'; sandbox = $sandboxPayload }
+                    $claimBody = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; transport = 'tunnel'; sandbox = $sandboxPayload }
                 } else {
-                    $claimMap = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload }
+                    $claimBody = [ordered]@{ $claimField = $PairCode; name = $env:COMPUTERNAME; baseUrl = $terminalUrl; token = $apiKey; sandbox = $sandboxPayload }
                 }
-                if ($machineId) { $claimMap['machineId'] = $machineId }
-                $claimBody = $claimMap | ConvertTo-Json -Compress -Depth 4
+                if ($machineId) { $claimBody['machineId'] = $machineId }
+                $claimBody = $claimBody | ConvertTo-Json -Compress -Depth 4
                 $claimParams = @{
                     Method = 'Post'
                     Uri = ($Hub.TrimEnd('/') + '/api/pair/claim')

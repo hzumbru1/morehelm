@@ -2,13 +2,19 @@
  * `POST /api/pair/claim`: a new computer presents a single-use pairing code or
  * a reusable enrollment key and becomes one of the creator's devices.
  */
+import { createHash } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Device, Role } from '@morehelm/shared'
 import type { Db } from '../db.js'
 import { newId, nowIso, withTransaction } from '../db.js'
 import { AUDIT_ACTIONS, clientIp, writeAudit } from '../audit.js'
 import { serializeOpenTerminalConfig } from '../device/open-terminal.js'
-import { formatTunnelBaseUrl, generateTunnelSecret } from '../device/node-tunnel-protocol.js'
+import type { NodeTunnelManager } from '../device/node-tunnel-manager.js'
+import {
+  NODE_TUNNEL_CLOSE_REVOKED,
+  formatTunnelBaseUrl,
+  generateTunnelSecret,
+} from '../device/node-tunnel-protocol.js'
 import { hasAcceptedCurrentTerms } from '../legal-acceptance.js'
 import { createNotification } from '../notifications.js'
 import { enforceRateLimit } from '../rate-limit.js'
@@ -34,7 +40,11 @@ interface PairingGrantRow {
   claimed_at: string | null
 }
 
-const MACHINE_ID_RE = /^[A-Za-z0-9._:-]{6,128}$/
+// A random secret the installer keeps. Whoever presents it may replace that
+// device, so it has to be long and unguessable, never a hardware id.
+const MACHINE_ID_RE = /^[A-Za-z0-9._:-]{32,128}$/
+
+const hashMachineId = (id: string): string => createHash('sha256').update(id).digest('hex')
 
 export function parseMachineId(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
@@ -46,7 +56,7 @@ export function extractMachineId(configJson: string | null | undefined): string 
   if (!configJson) return null
   try {
     const parsed = JSON.parse(configJson) as Record<string, unknown>
-    return parseMachineId(parsed?.machineId)
+    return typeof parsed?.machineIdHash === 'string' ? parsed.machineIdHash : null
   } catch {
     return null
   }
@@ -56,7 +66,7 @@ export function attachMachineId(configJson: string, machineId: string | null): s
   if (!machineId) return configJson
   try {
     const parsed = JSON.parse(configJson) as Record<string, unknown>
-    return JSON.stringify({ ...parsed, machineId })
+    return JSON.stringify({ ...parsed, machineIdHash: hashMachineId(machineId) })
   } catch {
     return configJson
   }
@@ -88,7 +98,10 @@ async function findPairingGrant(db: Db, code: string): Promise<ClaimGrant> {
 export function registerPairClaimRoute(
   app: FastifyInstance,
   db: Db,
-  { enforceLegalAcceptance }: { enforceLegalAcceptance: boolean },
+  {
+    enforceLegalAcceptance,
+    nodeTunnels,
+  }: { enforceLegalAcceptance: boolean; nodeTunnels?: NodeTunnelManager },
 ): void {
   // Claim: public (the node has no hub account) but rate-limited per IP and
   // gated by the single-use code itself. The installer's curl has no browser
@@ -180,7 +193,7 @@ export function registerPairClaimRoute(
              ORDER BY created_at DESC`,
             [grant.orgId, grant.userId],
           )
-          const match = existingRows.find((r) => extractMachineId(r.config_json) === machineId)
+          const match = existingRows.find((r) => extractMachineId(r.config_json) === hashMachineId(machineId))
           if (match) {
             effectiveDeviceId = match.id
             deduplicated = true
@@ -260,6 +273,8 @@ export function registerPairClaimRoute(
           ip: clientIp(request),
         })
       })
+      // The old key no longer works; don't leave its connection open.
+      if (deduplicated) nodeTunnels?.disconnectDevice(effectiveDeviceId, NODE_TUNNEL_CLOSE_REVOKED, 'device paired again')
       if (grant.keyId) {
         // The device is already joined; a failed notice must not turn that into an error.
         await createNotification(db, {
