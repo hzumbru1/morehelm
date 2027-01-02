@@ -76,6 +76,16 @@ describe('device-file-ops routes (upload, mkdir, rename, delete)', () => {
         return
       }
 
+      if (req.method === 'GET' && url.pathname === '/files/list') {
+        const dir = (url.searchParams.get('directory') ?? '').replace(/\/+$/, '')
+        const entries = [...existingPaths]
+          .filter((path) => path.slice(0, path.lastIndexOf('/')) === dir)
+          .map((path) => ({ name: path.slice(dir.length + 1), type: 'file', size: 1 }))
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ dir, entries }))
+        return
+      }
+
       if (req.method === 'DELETE' && url.pathname === '/files/delete') {
         const target = url.searchParams.get('path') ?? ''
         if (!existingPaths.has(target)) {
@@ -102,7 +112,8 @@ describe('device-file-ops routes (upload, mkdir, rename, delete)', () => {
         if (command.startsWith('realpath -- "$MH_ROOT" "$MH_DIR"')) {
           const root = env.MH_ROOT ?? ''
           const dir = env.MH_DIR ?? ''
-          const resolvedDir = dir === '/workspace/symlink-out' ? '/etc' : dir
+          const resolvedDir =
+            dir === '/workspace/symlink-out' ? '/etc' : dir === '/workspace/git-link' ? '/workspace/.git/hooks' : dir
           res.writeHead(200, { 'content-type': 'application/json' })
           res.end(
             JSON.stringify({
@@ -390,6 +401,25 @@ describe('device-file-ops routes (upload, mkdir, rename, delete)', () => {
       headers: { cookie: ownerCookie },
     })
     expect(rootDelete.statusCode).toBe(403)
+  })
+
+  it('never replaces an existing file, or follows a link into .git', async () => {
+    const ownerCookie = await registerUser(app, 'fileops-keep@example.com', 'Keep Org')
+    const deviceId = await addDevice(ownerCookie, 'Keep Box')
+    existingPaths.add('/workspace')
+    existingPaths.add('/workspace/notes.txt')
+    const upload = (directory: string, filename: string) =>
+      app.inject({
+        method: 'POST',
+        url: `/api/devices/${deviceId}/files/upload`,
+        headers: { cookie: ownerCookie },
+        payload: { directory, filename, contentBase64: 'YWJj' },
+      })
+    const before = uploadedFiles.size
+    await db.run(`UPDATE devices SET sandbox_mode = 'workspace', sandbox_workspace_root = '/workspace' WHERE id = $1`, [deviceId])
+    expect((await upload('/workspace', 'notes.txt')).statusCode).toBe(409)
+    expect((await upload('/workspace/git-link', 'pre-commit')).statusCode).toBe(403)
+    expect(uploadedFiles.size).toBe(before)
   })
 
   it('validates absolute paths and entry names strictly', () => {

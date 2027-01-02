@@ -13,6 +13,7 @@ import {
 } from '../device-access.js'
 import {
   deleteOpenTerminalFile,
+  listOpenTerminalFiles,
   parseOpenTerminalConfig,
   runOpenTerminalCommand,
   uploadOpenTerminalFile,
@@ -170,6 +171,8 @@ async function resolveDirectoryInSandbox(
   ) {
     throw new ForbiddenError("the path is outside this device's sandbox folder")
   }
+  // A link inside the sandbox can point into `.git`, so check where it really leads.
+  if (hasDotGitSegment(realDir)) throw new ForbiddenError("items inside .git can't be modified here")
   return { realRoot, realDir }
 }
 
@@ -257,6 +260,11 @@ export function registerDeviceFileOpsRoutes(
         const api = pathApi(targetDir)
         const targetPath = api.join(targetDir, filename)
 
+        // The device's upload replaces silently. A listing works on every OS, unlike a shell test.
+        const listing = await listOpenTerminalFiles(config, targetDir)
+        if (listing.entries.some((entry) => entry.name === filename)) {
+          throw new ConflictError('a file with that name already exists; rename or delete it first')
+        }
         await uploadOpenTerminalFile(config, targetPath, bytes)
         await writeDeviceUseAudit(db, {
           orgId: device.org_id,
