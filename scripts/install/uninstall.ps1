@@ -50,6 +50,16 @@ if ($Purge) {
   if (-not $resolvedPrefix -or $resolvedPrefix -ieq $resolvedHome -or $resolvedPrefix -ieq $rootDrive) {
     throw "Refusing to purge unsafe prefix '$Prefix'."
   }
+  if ($Scope -ne 'app' -and (Test-Path -LiteralPath $resolvedPrefix)) {
+    if (-not (Test-Path -LiteralPath (Join-Path $resolvedPrefix 'etc'))) {
+      throw "'$Prefix' does not look like a MoreHelm install; not purging it."
+    }
+    $hubData = (Test-Path -LiteralPath (Join-Path $resolvedPrefix 'etc\hub.env')) -or
+      [bool](Get-ChildItem -LiteralPath (Join-Path $resolvedPrefix 'data') -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($hubData -and -not $IncludeHub) {
+      throw "'$Prefix' holds a hub's database and keys. Drop -Purge to keep them, or add -IncludeHub to delete the hub too."
+    }
+  }
 }
 
 if (-not $Yes -and -not $DryRun) {
@@ -137,7 +147,10 @@ function Remove-MoreHelmNodeServices {
     Write-Host '[dry-run] Stop lingering node-tunnel.mjs and open-terminal processes'
   } else {
     Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-      Where-Object { $_.CommandLine -and $_.CommandLine -match 'node-tunnel\.mjs|open-terminal' } |
+      Where-Object {
+        $_.CommandLine -and $_.CommandLine.IndexOf("$Prefix\", [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+        $_.CommandLine -match '(node-tunnel\.mjs|open-terminal)'
+      } |
       ForEach-Object {
         Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
       }
@@ -177,10 +190,10 @@ function Remove-MoreHelmDesktopApp {
       if ($cmd -match '^\s*"?([^"]+?\.exe)"?\s*(.*)$') {
         $exe = $Matches[1]
         $extra = $Matches[2].Trim()
-        $args = if ($Yes -and $extra -notmatch '(^|\s)/S(\s|$)') { ("$extra /S").Trim() } else { $extra }
+        $exeArgs = if ($Yes -and $extra -notmatch '(^|\s)/S(\s|$)') { ("$extra /S").Trim() } else { $extra }
         Write-Host "Running desktop uninstaller: $exe"
-        if ($args) {
-          Start-Process -FilePath $exe -ArgumentList $args -Wait
+        if ($exeArgs) {
+          Start-Process -FilePath $exe -ArgumentList $exeArgs -Wait
         } else {
           Start-Process -FilePath $exe -Wait
         }

@@ -130,6 +130,24 @@ if [[ ${PURGE} -eq 1 ]]; then
   esac
 fi
 
+# Without a terminal there is nobody to ask, so a piped run must say --yes.
+if [[ ${ASSUME_YES} -eq 0 && ${DRY_RUN} -eq 0 && ! -t 0 ]]; then
+  echo "Error: not a terminal; add --yes to uninstall without being asked." >&2
+  exit 2
+fi
+
+# Purge deletes a whole folder: be sure it is ours, and that no hub lives in it.
+if [[ ${PURGE} -eq 1 && "${SCOPE}" != "app" && -e "${PREFIX}" ]]; then
+  if [[ ! -d "${PREFIX}/etc" || ! -d "${PREFIX}/bin" ]]; then
+    echo "Error: '${PREFIX}' does not look like a MoreHelm install; not purging it." >&2
+    exit 2
+  fi
+  if [[ ${INCLUDE_HUB} -eq 0 ]] && { [[ -f "${PREFIX}/etc/hub.env" ]] || [[ -n "$(ls -A "${PREFIX}/data" 2>/dev/null)" ]]; }; then
+    echo "Error: '${PREFIX}' holds a hub's database and keys. Drop --purge to keep them, or add --include-hub to delete the hub too." >&2
+    exit 2
+  fi
+fi
+
 run_cmd() {
   if [[ ${DRY_RUN} -eq 1 ]]; then
     printf '[dry-run]'
@@ -211,14 +229,17 @@ stop_lingering_node_processes() {
   if [[ -f "${pid_file}" ]]; then
     local pid
     pid="$(grep -oE '[0-9]+' "${pid_file}" | head -n 1 || true)"
-    if [[ -n "${pid}" ]]; then
+    # The number may belong to something else by now.
+    if [[ -n "${pid}" ]] && ps -p "${pid}" -o command= 2>/dev/null | grep -q 'node-tunnel'; then
       kill "${pid}" 2>/dev/null || true
     fi
     rm -f "${pid_file}"
   fi
   if command -v pkill >/dev/null 2>&1; then
-    pkill -f "node-tunnel\.mjs" 2>/dev/null || true
-    pkill -f "open-terminal" 2>/dev/null || true
+    # Only this user's processes that run from this install.
+    local escaped
+    escaped="$(printf '%s' "${PREFIX}" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+    pkill -u "$(id -u)" -f "${escaped}/.*(node-tunnel\.mjs|open-terminal)" 2>/dev/null || true
   fi
 }
 

@@ -35,11 +35,24 @@ pub const NODE_TASKS_WINDOWS: &[&str] = &[
     "MoreHelm Open Terminal",
 ];
 
+/// A `pkill -f` pattern for processes run from this install only, never by bare name.
+pub fn install_process_pattern(home: &str) -> String {
+    let mut pattern = String::new();
+    for c in home.chars() {
+        if "[]\\.*^$+?(){}|".contains(c) {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern.push_str(r"/\.morehelm/.*(node-tunnel\.mjs|open-terminal)");
+    pattern
+}
+
 pub fn confirm_copy(scope: UninstallScope) -> (&'static str, &'static str, &'static str) {
     match scope {
         UninstallScope::Node => (
             "Uninstall MoreHelm Node Service",
-            "This will stop and remove the MoreHelm Open Terminal and Node Tunnel background services on this computer.\n\nYour MoreHelm Desktop app and ~/.morehelm data folder will be kept.",
+            "This will stop and remove the MoreHelm Open Terminal and Node Tunnel background services on this computer.\n\nYour MoreHelm Desktop app and ~/.morehelm data folder will be kept. If this computer also runs the hub, the hub loses its terminal.",
             "Uninstall Node Service",
         ),
         UninstallScope::App => (
@@ -151,8 +164,7 @@ fn uninstall_node_services() -> Result<(), String> {
         let _ = std::fs::remove_file(plist);
     }
 
-    let _ = Command::new("pkill").args(["-f", r"node-tunnel\.mjs"]).status();
-    let _ = Command::new("pkill").args(["-f", "open-terminal"]).status();
+    stop_install_processes(&home);
     Ok(())
 }
 
@@ -169,9 +181,19 @@ fn uninstall_node_services() -> Result<(), String> {
         let _ = std::fs::remove_file(unit_dir.join(unit));
     }
     let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
-    let _ = Command::new("pkill").args(["-f", r"node-tunnel\.mjs"]).status();
-    let _ = Command::new("pkill").args(["-f", "open-terminal"]).status();
+    stop_install_processes(&home);
     Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn stop_install_processes(home: &str) {
+    let Ok(uid) = Command::new("id").arg("-u").output() else {
+        return;
+    };
+    let uid = String::from_utf8_lossy(&uid.stdout).trim().to_string();
+    let _ = Command::new("pkill")
+        .args(["-u", &uid, "-f", &install_process_pattern(home)])
+        .status();
 }
 
 #[cfg(windows)]
@@ -206,7 +228,8 @@ if ($startup) {
     Remove-Item -LiteralPath (Join-Path $startup $vbs) -Force -ErrorAction SilentlyContinue
   }
 }
-Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine -match 'node-tunnel\.mjs|open-terminal' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+$root = Join-Path $env:USERPROFILE '.morehelm\'
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.CommandLine -match '(node-tunnel\.mjs|open-terminal)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 "#;
     let status = Command::new("powershell.exe")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script])
@@ -280,6 +303,14 @@ fn launch_desktop_app_uninstall() -> Result<Option<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_pattern_stays_inside_the_install() {
+        assert_eq!(
+            install_process_pattern("/srv/a.b"),
+            r"/srv/a\.b/\.morehelm/.*(node-tunnel\.mjs|open-terminal)"
+        );
+    }
 
     #[test]
     fn confirm_copy_matches_each_scope() {
