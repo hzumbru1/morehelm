@@ -40,10 +40,7 @@ import { coldArchiveConversation, thawConversation } from '../src/conversation-c
 import type { Db } from '../src/db.js'
 import { newId, nowIso } from '../src/db.js'
 import { offboardLiveMemberWork } from '../src/member-cleanup.js'
-import {
-  isChatAllowlistEligibleTool,
-  pickAllowOnceOptionId,
-} from '../src/routes/chat.js'
+import { isChatAllowlistEligibleTool, pickAllowOnceOptionId } from '../src/routes/chat-tool-approval.js'
 import { createTestDb } from './helpers/db.js'
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url))

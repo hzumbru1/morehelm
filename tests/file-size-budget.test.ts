@@ -70,7 +70,7 @@ export const LEGACY_LINE_CEILINGS: Readonly<Record<string, number>> = {
   'apps/server/src/routes/auth.ts': 1088,
   'apps/server/src/routes/browser-bridge.ts': 841,
   'apps/server/src/routes/cad.ts': 843,
-  'apps/server/src/routes/chat.ts': 4780,
+  'apps/server/src/routes/chat.ts': 4493,
   'apps/server/src/routes/computer-use.ts': 653,
   'apps/server/src/routes/connector-mcp-proxy.ts': 875,
   'apps/server/src/routes/conversations.ts': 3216,
